@@ -371,22 +371,31 @@ def _local_in_block(snap: Dict[str, Any], r: Resolver, iface: str, proto: str, p
     except (KeyError, IndexError, ValueError):
         own_ip = 0  # unknown or dynamic address: only a deny for every destination counts
     for li in snap.get("local_in", []):
-        if li["status"] != "enable" or li["action"] != "deny":
-            continue
-        if any(li.get(k) == "enable" for k in ("srcaddr-negate", "dstaddr-negate", "service-negate")):
-            continue
-        if li.get("schedule") not in (None, "", "always"):
+        if li["status"] != "enable":
             continue
         ifs = r.interfaces(li["intf"]) if li["intf"] else None
         if ifs is not None and iface not in ifs:
             continue
-        if not r.addresses(li["srcaddr"] or ["all"]).is_full:
-            continue
         dst = r.addresses(li.get("dstaddr") or ["all"])
-        if not dst.is_full and not (own_ip and any(lo <= own_ip <= hi for lo, hi in dst.iv)):
-            continue
+        matches_ip = own_ip and any(lo <= own_ip <= hi for lo, hi in dst.iv)
         svc = r.services(li["service"] or ["ALL"])
-        if svc.allows_port(proto, *port, loose=False):
+        if li["action"] != "deny":
+            # First match wins. Only skip an earlier permit if it provably cannot apply.
+            if (li.get("dstaddr-negate") != "enable" and own_ip and dst.iv
+                    and not matches_ip and not dst.tokens and not dst.vips):
+                continue
+            if (li.get("service-negate") != "enable" and not svc.tokens
+                    and not svc.allows_port(proto, *port)):
+                continue
+            return None
+        if any(li.get(k) == "enable" for k in ("srcaddr-negate", "dstaddr-negate", "service-negate")):
+            continue
+        if li.get("schedule") not in (None, "", "always"):
+            continue
+        if not r.addresses(li["srcaddr"] or ["all"]).is_full or not (dst.is_full or matches_ip):
+            continue
+        # A partial destination range or source-port constraint is insufficient.
+        if svc.covers(SvcSet(ports={proto: [(*port, 0, 65535)]})):
             return li["policyid"]
     return None
 

@@ -335,22 +335,21 @@ def check_usage(snap: Dict[str, Any], stale_days: int, today: str) -> List[Dict[
 # ---------------------------------------------------------------- objects
 
 def check_objects(snap: Dict[str, Any]) -> List[Dict[str, Any]]:
-    refs = snap.get("references")
-    if refs is None:
-        c: Counter = Counter()
-        for p in snap["policies"]:
-            for f in ("srcaddr", "dstaddr", "srcaddr6", "dstaddr6", "service"):
-                c.update(p.get(f, []))
-        for g in list(snap["addrgrps"].values()) + list(snap["servicegrps"].values()):
-            c.update(g["member"])
-            c.update(g.get("exclude-member", []))
-        for members in snap.get("vipgrps", {}).values():
-            c.update(members)
-        for li in snap.get("local_in", []):
-            c.update(li["srcaddr"] + li["dstaddr"] + li["service"])
-        ssl = snap.get("sslvpn") or {}
-        c.update(ssl.get("source_address", []))
-        refs = c
+    refs = snap.get("references") or {}
+    typed = snap.get("references_by_table")
+    # An observed reference overrides a contradictory zero from API metadata.
+    addresses, services = set(), set()
+    for p in snap["policies"] + snap.get("local_in", []):
+        for field in ("srcaddr", "dstaddr", "srcaddr6", "dstaddr6"):
+            addresses.update(p.get(field, []))
+        services.update(p.get("service", []))
+    for key, names in (("addrgrps", addresses), ("servicegrps", services)):
+        for group in snap[key].values():
+            names.update(group["member"])
+            names.update(group.get("exclude-member", []))
+    for members in snap.get("vipgrps", {}).values():
+        addresses.update(members)
+    addresses.update((snap.get("sslvpn") or {}).get("source_address", []))
     tables = [
         ("addresses", "firewall address", defaults.DEFAULT_ADDRESSES),
         ("addrgrps", "firewall addrgrp", defaults.DEFAULT_ADDRGRPS),
@@ -365,7 +364,9 @@ def check_objects(snap: Dict[str, Any]) -> List[Dict[str, Any]]:
             otype = o.get("type") if isinstance(o, dict) else None
             if name in builtin or otype == "interface-subnet":
                 continue
-            if refs.get(name, 0) == 0:
+            observed = services if key in ("services", "servicegrps") else addresses
+            counts = typed.get(key, {}) if typed is not None else refs
+            if name not in observed and counts.get(name) == 0:
                 out.append(finding("UNUSED_OBJECT", obj=name, detail=f"{path} {q(name)} is not referenced.",
                     cli=[f"config {path}", f"    delete {q(name)}", "end"]))
     return out
@@ -578,8 +579,23 @@ def compare(now: Dict[str, Any], before: Dict[str, Any]) -> Dict[str, Any]:
     # Older findings JSON may claim these checks ran, but lacked complete match inputs.
     if now.get("policy_coverage_complete") is not True or before.get("policy_coverage_complete") is not True:
         both -= _MATCH_CHECKS
-    b = {finding_key(f): f for f in before["findings"] if f["check"] in both}
-    n = {finding_key(f): f for f in now["findings"] if f["check"] in both}
+    # A missing observation for one policy must not hide progress on other policies.
+    def common(field: str) -> Set[int]:
+        return set(now.get(field, [])) & set(before.get(field, []))
+
+    counts, dates = common("usage_count_ids"), common("usage_date_ids")
+
+    def comparable(f: Dict[str, Any]) -> bool:
+        if f["check"] not in both:
+            return False
+        if f["check"] in ("UNUSED", "UNUSED_DENY"):
+            return f["policyid"] in counts
+        if f["check"] == "STALE":
+            return f["policyid"] in dates
+        return True
+
+    b = {finding_key(f): f for f in before["findings"] if comparable(f)}
+    n = {finding_key(f): f for f in now["findings"] if comparable(f)}
     slim = lambda f: {k: f.get(k) for k in ("check", "severity", "title", "policyid", "object", "detail")}  # noqa: E731
     return {
         "baseline_date": before["collected_at"], "score_before": before["score"], "grade_before": before["grade"],
@@ -594,7 +610,7 @@ def analysis_notes(snap: Dict[str, Any], wan: Set[str]) -> List[str]:
     src = snap.get("usage_source")
     since = snap.get("counter_since")
     if snap.get("hits") is None:
-        notes.append("No usage data (offline config without --usage): zero-hit and stale-rule checks are skipped.")
+        notes.append("No usage data available. Zero-hit and stale-rule checks are skipped.")
     elif since:
         d = _dt.datetime.fromtimestamp(int(since), _dt.timezone.utc).strftime("%Y-%m-%d")
         notes.append(f"Usage data covers the period since {d}"
@@ -650,12 +666,21 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
     sc = score(findings, st)
     sev_counts = Counter(f["severity"] for f in findings)
     coverage_complete = all(not _coverage_skipped(p) for p in snap["policies"] if p["status"] == "enable")
+    hits = snap.get("hits") or {}
+    enabled = [p["policyid"] for p in snap["policies"] if p["status"] == "enable"]
+    counted = [pid for pid in enabled if str(pid) in hits]
+    dated = [pid for pid in counted if 0 < (hits[str(pid)].get("last_used") or 0) <= now]
     evaluated = hardening.evaluated(snap, fw)
+    if not counted:
+        evaluated -= {"UNUSED", "UNUSED_DENY"}
+    if not dated:
+        evaluated.discard("STALE")
     if not coverage_complete:
         evaluated -= _MATCH_CHECKS
     result = {
         "tool": "rulescope", "device": snap["device"], "source": snap["source"],
         "collected_at": snap["collected_at"], "counter_since": snap.get("counter_since"),
+        "usage_count_ids": counted, "usage_date_ids": dated,
         "usage_source": snap.get("usage_source"), "notes": analysis_notes(snap, wan),
         "stale_days": stale_days, "stats": st, "wan_interfaces": sorted(wan), "wan_reasons": wan_why,
         "severity_counts": {k: sev_counts.get(k, 0) for k in SEVERITY_ORDER},
@@ -670,4 +695,8 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
     if baseline is not None:
         before = baseline if "findings" in baseline else analyze(baseline, stale_days)
         result["comparison"] = compare(result, before)
+        if (set(before.get("usage_count_ids", [])) != set(counted)
+                or set(before.get("usage_date_ids", [])) != set(dated)):
+            result["notes"].append("Usage coverage differs from the baseline. Score changes may reflect missing "
+                                   "data. Usage findings are compared only for policies observed in both runs.")
     return result

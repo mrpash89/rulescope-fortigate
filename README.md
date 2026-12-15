@@ -139,7 +139,9 @@ Useful options:
 
 ## 3. Usage data that survives reboots
 
-FortiGate hit counters reset on every reboot. Logs usually cover a longer window, so rulescope can import usage. Policies missing from a log-based import count as zero-hit only if they log all sessions (`logtraffic all`). The rest are left unknown, so you never get a false "unused" verdict.
+FortiGate hit counters reset on every reboot. Use a longer export from the same firewall and VDOM when available. Starting with 0.4.3, only an explicit count of zero can produce a zero-hit finding. A policy omitted from an export has unknown usage, even with full session logging. For zero-hit review, export the complete policy inventory with a count for each policy. A terms aggregation alone usually lists only policies with hits.
+
+RuleScope rejects failed requests, malformed counts, timeouts, failed shards and aggregations reporting omitted documents or count errors. Repeat the export with complete results. The start date describes the observation window and cannot fill missing rows. BP20 requires evidence of recent use for each enabled policy before it can pass.
 
 **CSV** (FortiAnalyzer report, SIEM export, Excel): a policy-id column and a hit-count column; last-seen optional. Header names are matched loosely (`policyid`, `Policy ID`, `hits`, `count`, `last_seen` ...), and `,` `;` and tab delimiters all work.
 
@@ -218,7 +220,7 @@ Every run compares each device with its previous snapshot. These changes raise a
 - A deny rule for traffic from the internet removed or disabled, or a rule from the internet moved in the sequence
 - An address, service or VIP object (or group) changed that an inbound rule uses
 
-The diff also lists changes to zones, VIP groups and local-in policies.
+The diff also lists changes to zones, VIP groups and local-in policies. Moving a local-in rule triggers an alert. Tables unavailable in either snapshot are listed separately and excluded from change detection.
 
 Send alerts anywhere with a webhook (JSON with a `text` field, which Slack, Mattermost and workflow-style webhooks accept) and/or `--syslog host:514` (RFC 5424, so the SIEM can alert too). Webhook URLs are secrets, so keep them out of the command line: `--webhook-file /etc/rulescope/webhook` (mode 600) or the `RULESCOPE_WEBHOOK` environment variable. Single device: `rulescope collect ... --diff --webhook-file /etc/rulescope/webhook`.
 
@@ -227,6 +229,12 @@ Alerts are not lost when delivery fails: undelivered alerts are kept on disk and
 With API access, each change shows who made it (user, GUI/CLI/API and source IP, time), taken from the FortiGate's system event log. Values of password, PSK and key attributes are masked before anything is stored.
 
 ## Reading the results
+
+Empty files, unrecognized backups and unclosed config sections stop the audit before scoring or saving a snapshot. A recognized partial backup can still be audited. Check the coverage notes before comparing scores.
+
+- **VDOM scope.** Management checks use interfaces assigned to the selected VDOM. In multi-VDOM mode, interfaces with unknown ownership are excluded and coverage is marked incomplete.
+- **Cleanup evidence.** API reference counts are tracked by object type and name. Missing counts and ambiguous legacy API counts cannot justify deletion. A directly observed reference takes precedence over a zero count.
+- **Upgrading from 0.4.2.** Schema 4 remains readable. Reimport old usage exports to verify zero counts. Older snapshots cannot distinguish inferred zeros from explicit ones. Usage comparisons require evidence for the same policy in both runs. Older findings JSON lacks this information.
 
 - **Score.** Each area starts at 100. Absolute findings cost severity weight × (1 + log2 n), capped at 4× the weight. Hygiene findings cost weight × (1 + 9 × share of rules or objects affected), so 5 unused rules out of 2,000 is a minor issue while 5 out of 10 is not. The overall score is the weighted mean of areas: internet exposure 25%, rule base 20%, device hardening 25%, logging & inspection 15%, VPN 10%, objects 5%. Any high-severity finding (an exploited CVE, an unsupported FortiOS branch, RDP open to the world ...) caps the overall score at 69 (D).
 - **Best-practice baseline vs. score.** The score weighs findings by risk; the baseline answers "which recommended practices does this firewall follow". A device can score well and still miss practices with no direct risk weight, such as login banners.
@@ -270,14 +278,14 @@ Configs you audit may come from anyone, so rulescope treats every name, comment 
 
 Found a security problem? Report it privately, not in a public issue: see [SECURITY.md](SECURITY.md).
 
-## Limits (v0.4.2)
+## Limits (v0.4.3)
 
 - IPv4 coverage math; IPv6 addresses in unified policies are compared by name.
 - Firewall policies, local-in policies, VPN and system settings; proxy and DoS policies are not analyzed yet. Security policies (NGFW policy-based mode), IPv6 policies of FortiOS before 6.4 and IPv6 virtual IPs are not analyzed either: when a device has any, the report says so in its notes instead of showing a clean rule base.
 - Rules that use negated addresses, services or internet services are left out of shadow and redundancy detection.
 - A static route to a named address or internet service is not treated as a default route.
 - A source counts as "anyone" when it is `all`, negated, or covers a /8 or more of public address space (this includes groups built as "everything except ...").
-- A local-in deny only counts as protection when it is always active, has no negated field, applies to every source and its destination is `all` or contains the interface address.
+- A local-in deny cannot prove a block if an earlier enabled accept may match. The deny only counts as protection when it is always active, has no negated field, applies to every source and its destination is `all` or contains the interface address.
 - Security profiles are checked for presence and botnet blocking, not for full quality (an IPS sensor in monitor mode still counts as IPS).
 - Partial overlaps (rule B only partly covered by A) are not reported, only full coverage.
 - Redundancy, shadow and broad-match checks exclude policies with unsupported ZTNA tags, IPv6 Internet Service or vendor-MAC matching, or address/service negation. Snapshots use schema 4 and retain only the unsupported criterion names. Coverage in schema 1–3 snapshots is unknown because those criteria were discarded; import the original backup or collect again to assess it. Other analysis continues, and excluded policies do not contribute coverage-based cleanup recommendations. Comparisons omit these findings unless both runs fully assessed matching; older findings JSON without completeness information is also excluded.

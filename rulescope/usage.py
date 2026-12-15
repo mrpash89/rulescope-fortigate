@@ -10,9 +10,8 @@ cover a longer, known window, and offline audits have no counters at all. Accept
             (Wazuh indexer, Graylog, Elastic): buckets[].key = policy id, doc_count = hits,
             optional max sub-aggregation on the timestamp = last use.
 
-Rows in a log-based source exist only for policies that logged sessions, so a policy
-missing from the import counts as zero hits ONLY if it logs all sessions (logtraffic all).
-Policies that log only security events, or nothing, are left as unknown.
+Only explicit counts are evidence. Missing rows can also mean a truncated export,
+a filter, a different VDOM or an unavailable log source.
 """
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ import datetime as _dt
 import io
 import json
 import os
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 Usage = Dict[str, Dict[str, int]]
 
@@ -63,13 +62,20 @@ def to_epoch(v: Any) -> int:
 
 
 def _add(out: Usage, pid: Any, hits: Any, last: Any = None, first: Any = None, nbytes: Any = None) -> None:
-    try:
-        key = str(int(float(str(pid).strip())))
-    except ValueError:
-        return
+    def count(value: Any, field: str) -> int:
+        # Do not truncate fractional values, round large IDs or turn blanks into zero.
+        raw = str(value).strip()
+        if raw.endswith(".0"):
+            raw = raw[:-2]
+        if not raw.isascii() or not raw.isdigit():
+            raise ValueError(f"usage data needs a non-negative integer {field}")
+        return int(raw)
+
+    key = str(count(pid, "policy ID"))
+    total = count(hits, "hit count")
     e = out.setdefault(key, {"hit_count": 0, "bytes": 0, "last_used": 0, "first_used": 0})
-    e["hit_count"] += int(float(hits or 0))
-    e["bytes"] += int(float(nbytes or 0))
+    e["hit_count"] += total
+    e["bytes"] += count(nbytes or 0, "byte count")
     lu = to_epoch(last)
     e["last_used"] = max(e["last_used"], lu)
     fu = to_epoch(first)
@@ -85,7 +91,7 @@ def _from_csv(text: str) -> Usage:
         dialect = csv.excel
     rows = list(csv.reader(io.StringIO(text), dialect))
     if not rows:
-        return {}
+        raise ValueError("empty usage export")
     header = [_norm(h) for h in rows[0]]
     col: Dict[str, int] = {}
     for field, names in _ALIASES.items():
@@ -96,21 +102,27 @@ def _from_csv(text: str) -> Usage:
         raise ValueError(f"CSV needs a policy id and a hit count column; found headers {rows[0]}")
     out: Usage = {}
     for r in rows[1:]:
-        if not r or len(r) <= max(col.values()):
+        if not r:
             continue
+        if len(r) <= max(col.values()):
+            raise ValueError("incomplete usage CSV row")
         g = lambda f: r[col[f]] if f in col else None  # noqa: E731
         _add(out, g("policyid"), g("hit_count"), g("last_used"), g("first_used"), g("bytes"))
     return out
 
 
 def _find_buckets(obj: Any) -> Optional[List[Dict[str, Any]]]:
-    if isinstance(obj, dict):
-        if isinstance(obj.get("buckets"), list):
-            return obj["buckets"]
-        for v in obj.values():
-            b = _find_buckets(v)
-            if b is not None:
-                return b
+    if not isinstance(obj, dict):
+        return None
+    if "buckets" in obj:
+        if (not isinstance(obj["buckets"], list) or obj.get("sum_other_doc_count", 0) != 0
+                or obj.get("doc_count_error_upper_bound", 0) != 0):
+            raise ValueError("incomplete usage aggregation, export all policy buckets")
+        return obj["buckets"]
+    for value in obj.values():
+        found = _find_buckets(value)
+        if found is not None:
+            return found
     return None
 
 
@@ -126,16 +138,28 @@ def _sub_value(bucket: Dict[str, Any], kind: str) -> Any:
 
 def _from_json(obj: Any) -> Usage:
     out: Usage = {}
-    buckets = _find_buckets(obj.get("aggregations", obj)) if isinstance(obj, dict) else None
-    if buckets is not None:
-        for b in buckets:
-            _add(out, b.get("key"), b.get("doc_count"), _sub_value(b, "last"), _sub_value(b, "first"))
-        return out
-    rows: Iterable[Any] = obj.get("results", []) if isinstance(obj, dict) else obj
-    for r in rows or []:
-        if isinstance(r, dict) and r.get("policyid") is not None:
-            _add(out, r["policyid"], r.get("hit_count", r.get("hits", 0)), r.get("last_used"),
-                 r.get("first_used"), r.get("bytes"))
+    rows = obj
+    if isinstance(obj, dict):
+        shards = obj.get("_shards", {})
+        if (obj.get("error") or obj.get("status", "success") != "success" or obj.get("timed_out")
+                or obj.get("http_status", 200) not in (200, "200") or obj.get("limit_reached")
+                or not isinstance(shards, dict) or shards.get("failed", 0) != 0):
+            raise ValueError("usage request failed or returned incomplete results")
+        buckets = _find_buckets(obj.get("aggregations", obj))
+        if buckets is not None:
+            for b in buckets:
+                if not isinstance(b, dict):
+                    raise ValueError("invalid policy bucket")
+                _add(out, b.get("key"), b.get("doc_count"), _sub_value(b, "last"), _sub_value(b, "first"))
+            return out
+        rows = obj.get("results")
+    if not isinstance(rows, list):
+        raise ValueError("expected policy counters or a usage aggregation")
+    for r in rows:
+        if not isinstance(r, dict):
+            raise ValueError("invalid policy counter row")
+        _add(out, r.get("policyid"), r.get("hit_count", r.get("hits")), r.get("last_used"),
+             r.get("first_used"), r.get("bytes"))
     return out
 
 
@@ -150,21 +174,14 @@ def load(path: str) -> Usage:
 
 def apply(snap: Dict[str, Any], usage: Usage, source: str, since: Optional[int] = None) -> Tuple[int, int]:
     """Replace the snapshot's hit data. Returns (policies with data, policies left unknown)."""
-    hits: Usage = {}
-    unknown = 0
-    for p in snap["policies"]:
-        key = str(p["policyid"])
-        if key in usage:
-            hits[key] = usage[key]
-        elif p["logtraffic"] == "all":
-            hits[key] = {"hit_count": 0, "bytes": 0, "last_used": 0, "first_used": 0}
-        else:
-            unknown += 1
+    ids = {str(p["policyid"]) for p in snap["policies"]}
+    hits = {k: v for k, v in usage.items() if k in ids}
+    unknown = len(ids) - len(hits)
     snap["hits"] = hits
+    snap["explicit_usage"] = True
     snap["usage_source"] = f"import:{os.path.basename(source)}"
     snap["counter_since"] = since
     snap["notes"].append(
-        f"Usage imported from {os.path.basename(source)}: {sum(1 for k in usage if k in hits)} policies with "
-        f"recorded hits. {unknown} policies do not log all sessions (logtraffic not 'all'), so their usage "
-        "is unknown and they are excluded from zero-hit checks.")
+        f"Usage imported from {os.path.basename(source)}: {len(hits)} policies with recorded counts. "
+        f"{unknown} policies have unknown usage and are excluded from zero-hit checks.")
     return len(hits), unknown

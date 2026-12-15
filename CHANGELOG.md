@@ -4,6 +4,19 @@ All notable changes to rulescope. Versions follow `MAJOR.MINOR.PATCH`; the newes
 
 ## Unreleased
 
+## 0.4.3 (pending release)
+
+### Audit accuracy
+- Reject failed or incomplete usage exports. Only explicit zero counts qualify for unused-rule findings.
+  Reimport older exports to restore verified zeros.
+- Evaluate local-in rules in order and report changes to that order.
+- Reject empty, unrecognized and unclosed configuration backups before saving or scoring them.
+- Scope management exposure and interface comparisons to the selected VDOM.
+- Separate unread tables from removals. Compare usage findings only where both runs have evidence.
+  BP20 requires recent-use evidence for every enabled policy to pass.
+- Keep API object reference counts separate by table and name. Exclude unknown or contradictory
+  counts from cleanup recommendations. Existing schema 4 snapshots remain readable.
+
 ### Added
 - Randomized tests (`tests/test_fuzz.py`): hostile configs built from random fragments go through the
   parser and every output. Deterministic, standard library only, part of the normal test run.

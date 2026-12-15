@@ -311,6 +311,46 @@ def empty_snapshot(source: str) -> Dict[str, Any]:
     }
 
 
+OBJECT_TABLES = ("addresses", "addrgrps", "services", "servicegrps", "vips", "vipgrps")
+
+
+def _scope_interfaces(snap: Dict[str, Any]) -> None:
+    """Global interface tables include other VDOMs, even for a scoped policy request."""
+    dev = snap["device"]
+    vdom = dev.get("vdom", "root")
+    ifaces = snap.get("interfaces", {})
+    foreign = {n for n, i in ifaces.items() if i.get("vdom") and i["vdom"] != vdom}
+    if foreign:
+        snap["interfaces"] = {n: i for n, i in ifaces.items() if n not in foreign}
+    if dev.get("multi_vdom") and any(not i.get("vdom") for i in snap["interfaces"].values()):
+        if "interface" not in snap["unread"]:
+            snap["unread"].append("interface")
+            snap["notes"].append("Some interface owners are unknown. VDOM management coverage is incomplete.")
+        snap["interfaces"] = {n: i for n, i in snap["interfaces"].items() if i.get("vdom")}
+
+
+def _prepare_snapshot(snap: Dict[str, Any]) -> Dict[str, Any]:
+    _scope_interfaces(snap)
+    if snap.get("references_source") == "q_ref" and "references_by_table" not in snap:
+        refs = snap.get("references") or {}
+        # A legacy name-only count cannot tell which table supplied a duplicate name.
+        seen, ambiguous = set(), set()
+        for key in OBJECT_TABLES:
+            names = snap.get(key, {})
+            ambiguous.update(seen.intersection(names))
+            seen.update(names)
+        if ambiguous.intersection(refs):
+            snap["references"] = {name: n for name, n in refs.items() if name not in ambiguous}
+            snap["notes"].append("Ambiguous legacy object counts excluded. Recollect for cleanup.")
+    # Older imports synthesized zero counts for missing rows. They cannot establish actual non-use.
+    if (snap.get("usage_source") or "").startswith("import:") and not snap.get("explicit_usage"):
+        hits = snap.get("hits") or {}
+        if any(h.get("hit_count") == 0 for h in hits.values()):
+            snap["hits"] = {k: h for k, h in hits.items() if h.get("hit_count") != 0}
+            snap["notes"].append("Legacy imported zero counts are unknown. Import the original usage file again.")
+    return snap
+
+
 def upgrade(snap: Dict[str, Any]) -> Dict[str, Any]:
     """Bring older snapshots up to the current schema so diffs and re-analysis keep working.
     Settings that older versions did not collect stay unknown, so their checks are skipped."""
@@ -319,7 +359,7 @@ def upgrade(snap: Dict[str, Any]) -> Dict[str, Any]:
             if type(policy.get("policyid")) is not int:
                 raise ValueError(f"{collection}[{index}].policyid must be an integer")
     if snap.get("schema") == SCHEMA:
-        return snap
+        return _prepare_snapshot(snap)
     if snap.get("schema") not in (1, 2, 3):
         raise ValueError(f"unsupported snapshot schema {snap.get('schema')}")
     base = empty_snapshot(snap.get("source", "config"))
@@ -333,7 +373,7 @@ def upgrade(snap: Dict[str, Any]) -> Dict[str, Any]:
     for p in snap["policies"]:
         p["unsupported_match"] = None
     snap["schema"] = SCHEMA
-    return snap
+    return _prepare_snapshot(snap)
 
 
 def version_tuple(v: Optional[str]) -> Optional[Tuple[int, int, int]]:
@@ -570,9 +610,21 @@ def _flat(b: fgtconf.Block) -> Dict[str, Any]:
     return d
 
 
-def from_config(text: str, vdom: str = "root") -> Dict[str, Any]:
-    root = fgtconf.parse(text)
+def from_config(text: str, vdom: str = "root", *, strict: bool = True) -> Dict[str, Any]:
+    root = fgtconf.parse(text.lstrip("\ufeff"), strict=strict)
     glob, vd = fgtconf.scopes(root, vdom)
+    if strict:
+        known = set(API_SETTING_PATHS) | set(OTHER_POLICY_TABLES) | {
+            "system global", "system interface", "system admin", "system api-user", "system zone",
+            "system sdwan", "system virtual-wan-link", "system settings", "router static",
+            "firewall policy", "firewall local-in-policy", "firewall address", "firewall addrgrp",
+            "firewall service custom", "firewall service group", "firewall vip", "firewall vipgrp",
+            "firewall schedule onetime", "firewall schedule group", "vpn ssl settings",
+            "vpn ipsec phase1-interface", "vpn ipsec phase2-interface",
+        }
+        if not known.intersection(glob.subs) and not known.intersection(vd.subs):
+            raise fgtconf.InvalidBackup("empty or unrecognized FortiOS backup")
+
     snap = empty_snapshot("config")
     hdr = fgtconf.header_info(text)
     gset = glob.sub("system global")
@@ -682,7 +734,7 @@ def from_config(text: str, vdom: str = "root") -> Dict[str, Any]:
 
     snap["references"] = _object_refs(snap, root)
     snap["references_source"] = "config"
-    return snap
+    return _prepare_snapshot(snap)
 
 
 # ---------------------------------------------------------------- from REST API
@@ -726,43 +778,44 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
                                  ". Best-practice items that depend on them are marked 'Not assessed'.")
     snap["licenses"] = _licenses(data.get("license"))
 
+    def available(key: str) -> bool:
+        response = data.get(key)
+        return (isinstance(response, dict) and response.get("status", "success") == "success"
+                and not response.get("limit_reached") and isinstance(response.get("results"), list))
+
     def rows(key: str) -> List[Dict[str, Any]]:
-        r = (data.get(key) or {}).get("results")
-        return r if isinstance(r, list) else []
+        return data[key]["results"] if available(key) else []
 
-    meta_refs: Dict[str, int] = {}
-    meta_total = meta_seen = 0
+    if "policy" in data and not available("policy"):
+        raise ValueError("incomplete firewall policy response")
 
-    def note_ref(row: Dict[str, Any]) -> None:
-        nonlocal meta_total, meta_seen
-        meta_total += 1
-        if "q_ref" in row:
-            meta_seen += 1
-            try:
-                meta_refs[row["name"]] = int(row["q_ref"])
-            except (TypeError, ValueError):
-                pass
+    meta_refs: Dict[str, Dict[str, int]] = {}
+
+    def note_ref(key: str, row: Dict[str, Any]) -> None:
+        count = str(row.get("q_ref", ""))
+        if count.isascii() and count.isdigit():
+            meta_refs.setdefault(key, {})[row["name"]] = int(count)
 
     for p in rows("policy"):
         snap["policies"].append(_policy(p.get("policyid"), p))
     for a in rows("address"):
         snap["addresses"][a["name"]] = _address(a["name"], a)
-        note_ref(a)
+        note_ref("addresses", a)
     for g in rows("addrgrp"):
         snap["addrgrps"][g["name"]] = _group(g["name"], g)
-        note_ref(g)
+        note_ref("addrgrps", g)
     for s in rows("service_custom"):
         snap["services"][s["name"]] = _service(s["name"], s)
-        note_ref(s)
+        note_ref("services", s)
     for g in rows("service_group"):
         snap["servicegrps"][g["name"]] = _group(g["name"], g)
-        note_ref(g)
+        note_ref("servicegrps", g)
     for v in rows("vip"):
         snap["vips"][v["name"]] = _vip(v["name"], v)
-        note_ref(v)
+        note_ref("vips", v)
     for g in rows("vipgrp"):
         snap["vipgrps"][g["name"]] = _names(g.get("member"))
-        note_ref(g)
+        note_ref("vipgrps", g)
     for z in rows("zone"):
         snap["zones"][z["name"]] = _names(z.get("interface"))
     sd = (data.get("sdwan") or {}).get("results") or {}
@@ -792,9 +845,9 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
         if d:
             snap["default_routes"].append(d)
 
-    if data.get("admin") is not None:
+    if available("admin"):
         snap["admins"] = {a["name"]: _admin(a["name"], a) for a in rows("admin")}
-    if data.get("api_user") is not None:
+    if available("api_user"):
         snap["api_users"] = {}
         for u in rows("api_user"):
             th = []
@@ -806,18 +859,24 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
                                             "trusthosts": th}
 
     hits: Dict[str, Dict[str, int]] = {}
+    incomplete = set()
     for h in rows("policy_stats"):
         pid = h.get("policyid")
         if pid is None:
             continue
+        if not str(h.get("hit_count", "")).isascii() or not str(h.get("hit_count", "")).isdigit():
+            incomplete.add(str(pid))
+            continue
         e = hits.setdefault(str(pid), {"hit_count": 0, "bytes": 0, "last_used": 0, "first_used": 0})
-        e["hit_count"] += int(h.get("hit_count") or 0)
+        e["hit_count"] += int(h["hit_count"])
         e["bytes"] += int(h.get("bytes") or 0)
         e["last_used"] = max(e["last_used"], int(h.get("last_used") or 0))
         fu = int(h.get("first_used") or 0)
         if fu and (not e["first_used"] or fu < e["first_used"]):
             e["first_used"] = fu
-    if data.get("policy_stats") is not None:
+    for key in incomplete:
+        hits.pop(key, None)
+    if available("policy_stats"):
         snap["hits"] = hits
         snap["usage_source"] = "counters"
 
@@ -827,20 +886,40 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
         reboot = int(reboot)
         snap["counter_since"] = reboot // 1000 if reboot > 10**11 else reboot
 
-    if meta_total and meta_seen == meta_total:
-        snap["references"] = meta_refs
-        snap["references_source"] = "q_ref"
-    elif data.get("backup_text"):
-        snap["references"] = _object_refs(snap, fgtconf.parse(data["backup_text"]))
+    complete = all(len(meta_refs.get(key, {})) == len(snap[key]) for key in OBJECT_TABLES)
+    backup = None
+    if not complete and data.get("backup_text"):
+        try:
+            parsed = fgtconf.parse(data["backup_text"], strict=True)
+            if "system global" in fgtconf.scopes(parsed, vdom)[0].subs:
+                backup = parsed
+        except ValueError:
+            pass  # The optional backup cannot establish reference counts.
+    if backup is not None:
+        snap["references"] = _object_refs(snap, backup)
         snap["references_source"] = "backup"
     else:
-        snap["notes"].append("Object reference counts not available with this token: unused-object check only "
-                             "counts references from policies and groups.")
+        # Keep the old name-only view conservative for readers of schema 4.
+        flat: Dict[str, int] = {}
+        for key in OBJECT_TABLES:
+            for name in snap[key]:
+                flat[name] = flat.get(name, 0) + meta_refs.get(key, {}).get(name, 1)
+        snap["references"] = flat
+        snap["references_by_table"] = meta_refs
+        snap["references_source"] = "q_ref"
+        if not complete:
+            snap["notes"].append("Some object references are unknown. Cleanup excludes those objects.")
     for k in ("admin", "api_user"):
-        if data.get(k) is None:
+        if not available(k):
             snap["notes"].append(f"Token cannot read system {k.replace('_', '-')}: admin access checks are partial.")
-    snap["unread"] = sorted(k for k in ("interface", "vpn_ssl", "phase1", "local_in", "zone")
-                            if k in data and data[k] is None)
+    optional_tables = ("interface", "phase1", "phase2", "local_in", "zone", "address", "addrgrp",
+                       "service_custom", "service_group", "vip", "vipgrp", "policy_stats")
+    snap["unread"] = [k for k in optional_tables if k in data and not available(k)]
+    incomplete_tables = [k for k in snap["unread"] if data[k] is not None]
+    if incomplete_tables:
+        snap["notes"].append("Incomplete API tables excluded: " + ", ".join(incomplete_tables))
+    if "vpn_ssl" in data and data["vpn_ssl"] is None:
+        snap["unread"].append("vpn_ssl")
     vset = (data.get("vdom_settings") or {}).get("results")
     vset = vset if isinstance(vset, dict) else {}
     snap["notes"].extend(_coverage_notes(
@@ -850,4 +929,4 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
     if data.get("config_events") is not None:
         snap["change_log"] = data["config_events"]
     snap["notes"].extend(data.get("errors", []))
-    return snap
+    return _prepare_snapshot(snap)

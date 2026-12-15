@@ -333,8 +333,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             raise SystemExit(f"{args.snapshot}: {e}")
         if args.usage:
             from . import usage as usage_mod
-            usage_mod.apply(snap, usage_mod.load(args.usage), args.usage,
-                            usage_mod.to_epoch(args.usage_since) if args.usage_since else None)
+            try:
+                usage_mod.apply(snap, usage_mod.load(args.usage), args.usage,
+                                usage_mod.to_epoch(args.usage_since) if args.usage_since else None)
+            except (ValueError, OSError) as e:
+                raise SystemExit(f"usage: {e}")
             args.usage = None
         return _outputs(snap, args)
 

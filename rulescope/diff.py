@@ -52,6 +52,11 @@ _RULE_OBJECTS = {"Address", "Address group", "Service", "Service group", "VIP", 
 def _table(snap: Dict[str, Any], key: str) -> Optional[Dict[str, Dict[str, Any]]]:
     """A snapshot table as {name: fields}. Lists (local-in policies) and name -> members maps
     (zones, VIP groups) are brought into that shape so they are compared like every other table."""
+    raw = {"addresses": "address", "addrgrps": "addrgrp", "services": "service_custom",
+           "servicegrps": "service_group", "vips": "vip", "vipgrps": "vipgrp", "zones": "zone",
+           "interfaces": "interface", "ipsec_p1": "phase1"}.get(key, key)
+    if raw in (snap.get("unread") or []):
+        return None
     v = snap.get(key)
     if v is None:
         return None
@@ -127,7 +132,7 @@ def diff_snapshots(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         "device": new["device"].get("hostname"),
         "policies": {"added": [np_[k] for k in np_ if k not in op], "removed": [op[k] for k in op if k not in np_],
                      "modified": [], "moved": []},
-        "objects": [], "attribution": {}, "events": events[:200],
+        "objects": [], "attribution": {}, "events": events[:200], "uncompared": [],
     }
     for k in np_:
         if k in op:
@@ -143,7 +148,12 @@ def diff_snapshots(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
     for key, lbl, only, cfgpath in TABLES:
         o, n = _table(old, key), _table(new, key)
         if o is None or n is None:
+            res["uncompared"].append(lbl)
             continue
+        if key == "local_in":
+            for name in _moved(list(o), list(n)):
+                res["objects"].append({"type": lbl, "name": name, "change": "moved",
+                                       "changes": [], "cfgpath": cfgpath})
         for name in n:
             if name not in o:
                 res["objects"].append({"type": lbl, "name": name, "change": "added", "changes": [], "cfgpath": cfgpath})
@@ -229,7 +239,9 @@ def change_alerts(old: Dict[str, Any], new: Dict[str, Any], d: Dict[str, Any]) -
             alerts.append(f"SSL-VPN settings changed ({fields})")
         elif o["type"] == "Local-in policy":
             # local-in policies decide who can reach the firewall itself (admin GUI, SSH, VPN)
-            if o["change"] == "removed":
+            if o["change"] == "moved":
+                alerts.append(f"Local-in policy #{o['name']} moved in sequence")
+            elif o["change"] == "removed":
                 was = next((x for x in old.get("local_in") or [] if str(x.get("policyid")) == o["name"]), {})
                 if was.get("action") == "deny" and was.get("status") == "enable":
                     alerts.append(f"Local-in deny policy #{o['name']} was removed")
@@ -315,8 +327,10 @@ def render_text(d: Dict[str, Any]) -> str:
     out = [f"Changes on {d['device'] or 'device'}: {d['old']['collected_at']} -> {d['new']['collected_at']}"]
     if d["old"]["version"] != d["new"]["version"]:
         out.append(f"  FortiOS: {d['old']['version']} -> {d['new']['version']}")
+    if d.get("uncompared"):
+        out.append("  Unavailable for comparison: " + ", ".join(d["uncompared"]))
     if d["empty"]:
-        out.append("  No changes.")
+        out.append("  No changes in comparable data." if d.get("uncompared") else "  No changes.")
         return clean_multiline("\n".join(out))
     for a in d.get("alerts", []):
         out.append(f"  ! {a}")
@@ -341,7 +355,7 @@ def render_text(d: Dict[str, Any]) -> str:
     for p in P["moved"]:
         out.append(f"  ^ policy {_plabel(p)} moved in sequence")
         by(f"policy:{p['policyid']}")
-    sym = {"added": "+", "removed": "-", "modified": "~"}
+    sym = {"added": "+", "removed": "-", "modified": "~", "moved": "^"}
     for o in d["objects"]:
         out.append(f"  {sym[o['change']]} {o['type'].lower()} {o['name']}".rstrip())
         for f, a, b in o["changes"]:
@@ -379,6 +393,8 @@ def render_html(d: Dict[str, Any], palette: str = "harbor") -> str:
     body = "".join(f"<tr><td>{e(a)}</td><td>{e(b)}</td><td>{c}</td><td>{w}</td></tr>" for a, b, c, w in rows) \
         or "<tr><td colspan=4>No changes.</td></tr>"
     alerts = "".join(f'<p><span class="pill high">Alert</span> {e(a)}</p>' for a in d.get("alerts", []))
+    gaps = ("<p>Unavailable for comparison: " + e(", ".join(d["uncompared"])) + "</p>"
+            if d.get("uncompared") else "")
     ver = (f"<p>FortiOS changed: {e(d['old']['version'])} &rarr; {e(d['new']['version'])}</p>"
            if d["old"]["version"] != d["new"]["version"] else "")
     ev_rows = "".join(
@@ -393,7 +409,7 @@ def render_html(d: Dict[str, Any], palette: str = "harbor") -> str:
             f"<title>Change report: {e(d['device'] or 'FortiGate')}</title>{THEME_HEAD}<style>{CSS}</style></head><body><div class=wrap>"
             f"<header class=top><div><div class=kicker>Configuration change report</div><h1>{e(d['device'] or 'FortiGate')}</h1>"
             f"<div class=meta>{e(d['old']['collected_at'])} &rarr; {e(d['new']['collected_at'])}</div></div>"
-            f"<div class=page-tools>{CONTROLS}</div></header>{ver}"
+            f"<div class=page-tools>{CONTROLS}</div></header>{ver}{gaps}"
             f"{('<h2>Alerts</h2>' + alerts) if alerts else ''}"
             f"<h2>Changes</h2><table><thead><tr><th>Change</th><th>Item</th><th>Details</th><th>Changed by</th></tr></thead>"
             f"<tbody>{body}</tbody></table>{events}</div>{THEME_JS}</body></html>")

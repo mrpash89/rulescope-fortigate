@@ -130,6 +130,14 @@ def strings(obj):
             yield from strings(v)
 
 
+def parse_for_fuzzing(text):
+    try:
+        return model.from_config(text)
+    except fgtconf.InvalidBackup:
+        # Keep exercising output safety even for intentionally damaged trees rejected by the CLI.
+        return model.from_config(text, strict=False)
+
+
 class _Tags(HTMLParser):
     """Collects every tag and attribute name the browser would see."""
 
@@ -166,7 +174,7 @@ class FuzzTests(unittest.TestCase):
         def check(rnd):
             text = garbage(rnd)
             self.assertIsInstance(fgtconf.parse(text), fgtconf.Block)
-            snap = model.from_config(text)
+            snap = parse_for_fuzzing(text)
             self.assertEqual([s for s in strings(snap) if unsafe_chars(s, allow="")], [],
                              "invisible characters survived parsing")
             checks.analyze(snap)
@@ -175,7 +183,7 @@ class FuzzTests(unittest.TestCase):
 
     def test_hostile_configs_through_every_output(self):
         def check(rnd):
-            snap = model.from_config(hostile_config(rnd, self.sample))
+            snap = parse_for_fuzzing(hostile_config(rnd, self.sample))
             self.assertEqual([s for s in strings(snap) if unsafe_chars(s, allow="")], [],
                              "invisible characters survived parsing")
             res = checks.analyze(snap)
@@ -206,8 +214,8 @@ class FuzzTests(unittest.TestCase):
 
     def test_change_reports_of_hostile_snapshots(self):
         def check(rnd):
-            old = model.from_config(hostile_config(rnd, self.sample))
-            new = model.from_config(hostile_config(rnd, self.sample))
+            old = parse_for_fuzzing(hostile_config(rnd, self.sample))
+            new = parse_for_fuzzing(hostile_config(rnd, self.sample))
             d = diff.diff_snapshots(old, new)
             self.assertEqual(unsafe_chars(diff.render_text(d)), [], "invisible characters in the change report")
             for alert in d["alerts"]:
