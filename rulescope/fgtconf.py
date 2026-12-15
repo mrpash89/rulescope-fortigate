@@ -18,6 +18,10 @@ _UNESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
 _HEADER_RE = re.compile(r"#config-version=([A-Za-z0-9]+)-(\d+\.\d+\.\d+)-FW-build(\d+)")
 
 
+class InvalidBackup(ValueError):
+    """The file does not contain a recognizable, complete FortiOS section."""
+
+
 @dataclass
 class Block:
     settings: Dict[str, List[str]] = field(default_factory=dict)
@@ -56,7 +60,7 @@ def _statements(text: str) -> Iterator[List[str]]:
         yield stmt
 
 
-def parse(text: str) -> Block:
+def parse(text: str, *, strict: bool = False) -> Block:
     root = Block()
     # stack of (kind, block); kind is "config" or "edit"
     stack: List[Tuple[str, Block]] = [("config", root)]
@@ -90,6 +94,8 @@ def parse(text: str) -> Block:
                 if kind == "config":
                     break
         # anything else (select, purge, show ...) is ignored
+    if strict and len(stack) != 1:
+        raise InvalidBackup("incomplete FortiOS backup (unclosed config section)")
     return root
 
 

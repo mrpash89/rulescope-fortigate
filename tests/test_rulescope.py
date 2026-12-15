@@ -288,14 +288,16 @@ class UsageTests(unittest.TestCase):
         u = usage.load(p)
         self.assertEqual(u["10"]["hit_count"], 5000)
         known, unknown = usage.apply(self.snap, u, p, usage.to_epoch("2026-08-01"))
-        # logtraffic=all policies missing from the file become zero-hit; others stay unknown
-        self.assertEqual(self.snap["hits"]["21"]["hit_count"], 0)
-        self.assertEqual(self.snap["hits"]["32"]["hit_count"], 0)
+        # A missing row cannot prove zero usage, even if the policy logs every session.
+        self.assertEqual(known, 3)
+        self.assertEqual(unknown, len(self.snap["policies"]) - known)
+        self.assertNotIn("21", self.snap["hits"])
+        self.assertNotIn("32", self.snap["hits"])
         self.assertNotIn("11", self.snap["hits"])
         res = checks.analyze(self.snap)
         f = by_check(res)
-        self.assertIn(32, f["UNUSED"])
-        self.assertIn(21, f["UNUSED_DENY"])
+        self.assertNotIn("UNUSED", f)
+        self.assertNotIn("UNUSED_DENY", f)
         self.assertIn(30, f["STALE"])
         self.assertTrue(any("Usage imported" in n for n in res["notes"]))
 
@@ -762,6 +764,7 @@ class FirmwareTests(unittest.TestCase):
             self.assertIn("no cached advisory data", none["error"])
         finally:
             srv.shutdown()
+            srv.server_close()
             shutil.rmtree(tmp)
 
     def test_firmware_cli(self):
@@ -1027,6 +1030,7 @@ class HostileInputTests(unittest.TestCase):
             self.assertEqual([f for f in os.listdir(tmp) if f.endswith(".tmp")], [])
         finally:
             srv.shutdown()
+            srv.server_close()
             shutil.rmtree(tmp)
 
 
@@ -1075,6 +1079,7 @@ class PinningTests(unittest.TestCase):
                     strict.get("monitor/system/status", vdom_scoped=False)
             finally:
                 srv.shutdown()
+                srv.server_close()
         finally:
             shutil.rmtree(tmp)
 
@@ -1202,6 +1207,7 @@ class ApiPathTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()
 
     def api(self, token="good-token"):
         from rulescope.api import FortiGateAPI

@@ -300,6 +300,12 @@ def p_unused(c: Ctx) -> R:
         return "unknown", "No usage data: zero-hit rules could not be identified (use the API or --usage)."
     if soft:
         return "partial", f"{_plural(len(soft), 'rule')} stale or disabled."
+    enabled = c.result["stats"]["enabled"]
+    if not enabled:
+        return "na", "No enabled policies."
+    missing = enabled - len(c.result["usage_date_ids"])
+    if missing:
+        return "unknown", f"Recent use could not be verified for {missing} enabled policies."
     if not c.result.get("policy_coverage_complete"):
         return "unknown", "Recent usage is available, but redundancy and shadow coverage could not be fully assessed."
     return "pass", "Every enabled rule has recent hits and none is redundant or shadowed."

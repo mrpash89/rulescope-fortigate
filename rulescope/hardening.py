@@ -406,6 +406,24 @@ def evaluated(snap: Dict[str, Any], fw: Optional[Dict[str, Any]] = None) -> Set[
         for c in ("FIRMWARE_KEV", "FIRMWARE_CVE"):
             pairs[c] = bool(fw["advisories"]["checked"])
     ok |= {c for c, v in pairs.items() if v}
+    unread = set(snap.get("unread") or [])
+    if "interface" in unread:
+        ok -= {"ADMIN_HTTP", "ADMIN_TELNET", "ADMIN_WAN", "EXPOSED_RISKY", "EXPOSED_ALL_PORTS",
+               "EXPOSED_NO_IPS", "SSLVPN_EXPOSED", "NO_UTM_WAN", "OUTBOUND_UNRESTRICTED"}
+    if "local_in" in unread:
+        ok.discard("ADMIN_WAN")
+    if "phase1" in unread:
+        ok -= {"VPN_WEAK_CRYPTO", "VPN_AGGRESSIVE_PSK"}
+    if "phase2" in unread:
+        ok -= {"VPN_WEAK_CRYPTO", "VPN_NO_PFS"}
+    if "vpn_ssl" in unread:
+        ok -= {"SSLVPN_EXPOSED", "SSLVPN_WEAK_TLS", "SSLVPN_FACTORY_CERT", "SSLVPN_TUNNEL_MODE"}
+    if snap.get("admins") is None:
+        ok -= {"ADMIN_NO_TRUSTHOST", "DEFAULT_ADMIN"}
+    if snap.get("api_users") is None:
+        ok.discard("APIUSER_NO_TRUSTHOST")
+    if unread.intersection({"address", "addrgrp", "service_custom", "service_group", "vip", "vipgrp"}):
+        ok.discard("UNUSED_OBJECT")
     return ok
 
 

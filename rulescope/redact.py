@@ -167,6 +167,10 @@ def redact(snap: Dict[str, Any], mapping: Optional[Dict[str, Dict[str, str]]] = 
     if s.get("references") is not None:
         objs = set(snap["addresses"]) | set(snap["addrgrps"]) | set(snap["vips"]) | set(snap["vipgrps"])
         s["references"] = {(A(k) if k in objs else S(k)): v for k, v in s["references"].items()}
+    if "references_by_table" in s:
+        for key, counts in s["references_by_table"].items():
+            rename = S if key in ("services", "servicegrps") else A
+            s["references_by_table"][key] = {rename(n): count for n, count in counts.items()}
     CERT = _NS({}, "CERT", {"", "Fortinet_Factory", "Fortinet_Factory_Backup", "self-sign", "Fortinet_SSL",
                             "Fortinet_GUI_Server"}, prior.get("certificates"))
     ACC = _NS({}, "ACCPROFILE", {"super_admin", "super_admin_readonly", "prof_admin", "", None},

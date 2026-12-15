@@ -107,6 +107,9 @@ class RedactionPrivacyTests(unittest.TestCase):
     def test_shared_mapping_keeps_new_and_removed_names_distinct(self):
         before = self.snapshot()
         after = copy.deepcopy(before)
+        # A known zero reference count is required for an unused-object finding.
+        before["references"]["SYNTHETIC_OBJECT_A"] = 0
+        after["references"]["SYNTHETIC_OBJECT_C"] = 0
         del after["addresses"]["SYNTHETIC_OBJECT_A"]
         after["addresses"]["SYNTHETIC_OBJECT_C"] = model._address(
             "SYNTHETIC_OBJECT_C", {"subnet": "192.0.2.11 255.255.255.255"})
