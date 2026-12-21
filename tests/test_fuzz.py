@@ -32,7 +32,7 @@ from html.parser import HTMLParser
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from rulescope import checks, diff, fgtconf, model, report, source  # noqa: E402
+from rulescope import checks, diff, fgtconf, impact, impact_report, model, report, source  # noqa: E402
 
 SEED = os.environ.get("RULESCOPE_FUZZ_SEED", "rulescope")
 ROUNDS = int(os.environ.get("RULESCOPE_FUZZ_ROUNDS", "100"))
@@ -222,6 +222,9 @@ class FuzzTests(unittest.TestCase):
                 self.assertEqual(unsafe_chars(alert, allow=""), [], "invisible characters in an alert")
             page = _Tags()
             page.feed(diff.render_html(d))
+            review = impact.analyze(old, new)
+            self.assertEqual(unsafe_chars(impact_report.render_text(review)), [])
+            page.feed(impact_report.render_html(review))
             self.assertNotIn("fuzz-tag", page.tags, "config text became an HTML tag")
             self.assertNotIn("onfuzz", page.attrs, "config text became an HTML attribute")
 

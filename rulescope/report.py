@@ -10,6 +10,7 @@ from collections import OrderedDict
 from html import escape
 from typing import Any, Dict, List, Optional
 
+from . import confidence
 from .catalog import AREAS, CHECKS, EFFORT_LABEL, SEVERITY_ORDER, q
 from .safety import clean, clean_multiline, csv_cell
 
@@ -185,6 +186,9 @@ def console_summary(result: Dict[str, Any]) -> str:
         f"Policies: {s['policies']} ({s['enabled']} enabled, {s['accept']} accept, {s['deny']} deny); "
         f"removable {c['policies']} ({c['percent']}%); internet-exposed services {internet_services(result)}",
     ]
+    if result.get("confidence"):
+        out.append(confidence.summary(result["confidence"]))
+        out.extend("  " + reason for reason in result["confidence"]["gaps"])
     bp, fw = result.get("practices"), result.get("firmware")
     if bp:
         c = bp["counts"]
@@ -203,6 +207,9 @@ def console_summary(result: Dict[str, Any]) -> str:
         out.append(f"Quick wins: {len(result['quick_wins'])} one-setting fixes (see the report's Quick wins section)")
     comp = result.get("comparison")
     if comp:
+        out.append("Baseline score comparable: " + {True: "yes", False: "no", None: "unknown"}.get(
+            comp.get("score_comparable"), "unknown"))
+        out.extend("  " + note for note in comp.get("comparison_notes", []))
         out.append(f"Since {comp['baseline_date'][:10]}: score {comp['score_before']} -> {result['score']}, "
                    f"{len(comp['resolved'])} resolved, {len(comp['new'])} new, {comp['persisting']} persisting")
     out.append("")

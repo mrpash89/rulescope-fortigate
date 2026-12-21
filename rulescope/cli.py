@@ -18,7 +18,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional
 
-from . import __version__, checks, diff, firmware, fleet, notify, report, source
+from . import __version__, checks, diff, firmware, fleet, impact, impact_report, notify, report, source
 from .api import ApiError, cert_fingerprint
 from .catalog import SEVERITY_ORDER
 from .redact import redact
@@ -243,6 +243,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     _add_outputs(n)
     _add_firmware(n)
 
+    i = sub.add_parser("impact", help="Assess a proposed change offline before deployment")
+    i.add_argument("approved", help="Approved snapshot JSON or FortiOS backup")
+    i.add_argument("proposed", help="Proposed FortiOS backup or snapshot JSON")
+    i.add_argument("--vdom", help="VDOM for backups (default: root)")
+    _add_wan(i)
+    i.add_argument("--html", help="Write a standalone impact report")
+    i.add_argument("--json", help="Write impact data as JSON")
+    i.add_argument("--palette", choices=list(PALETTES), default="harbor")
+    i.add_argument("--fail-on-new", choices=list(SEVERITY_ORDER),
+                   help="Exit 2 for new or escalated findings at this severity or higher")
+    i.add_argument("--fail-on-coverage-loss", action="store_true", help="Exit 3 when coverage decreases")
+
     d = sub.add_parser("diff", help="Show changes between two snapshots")
     d.add_argument("old", nargs="?")
     d.add_argument("new", nargs="?")
@@ -341,6 +353,31 @@ def main(argv: Optional[List[str]] = None) -> int:
             args.usage = None
         return _outputs(snap, args)
 
+    if args.cmd == "impact":
+        try:
+            paths = [args.approved, args.proposed]
+            for output in (args.json, args.html):
+                if output:
+                    if any(os.path.realpath(output) == os.path.realpath(p) or
+                           (os.path.exists(output) and os.path.samefile(output, p)) for p in paths):
+                        raise ValueError("Choose distinct report paths separate from both inputs")
+                    paths.append(output)
+            approved = impact.load(args.approved, args.vdom)
+            proposed = impact.load(args.proposed, args.vdom)
+            for snap in (approved, proposed):
+                apply_wan(snap, args.wan, args.not_wan)
+            review = impact.analyze(approved, proposed)
+            print(impact_report.render_text(review))
+            if args.html:
+                _write(args.html, impact_report.render_html(review, args.palette))
+            if args.json:
+                _write(args.json, json.dumps(review, indent=1, ensure_ascii=False))
+            return impact.exit_code(review, args.fail_on_new, args.fail_on_coverage_loss)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Impact review failed: {exc}")
+        except (KeyError, TypeError, AttributeError, IndexError, OverflowError) as exc:
+            raise SystemExit("Impact review failed: invalid snapshot data") from exc
+
     if args.cmd == "diff":
         if args.dir:
             old_p, new_p = diff.latest_two(args.dir)
@@ -368,6 +405,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         for r in summary["devices"]:
             if r["status"] == "ok":
                 print(f"{r['name']:24} {r['grade']} {r['score']:3d}  high={r['sev']['high']} "
+                      f"confidence={r['confidence']['level']} "
                       f"changes={r.get('changes', 0)} alerts={len(r.get('alerts', []))}")
             else:
                 print(f"{r['name']:24} ERROR {r.get('error')}")

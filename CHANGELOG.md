@@ -4,7 +4,14 @@ All notable changes to rulescope. Versions follow `MAJOR.MINOR.PATCH`; the newes
 
 ## Unreleased
 
-## 0.4.3 (pending release)
+### 0.5.0 in development
+- Show audit confidence alongside the grade in console, HTML, JSON and fleet reports.
+  Explain missing evidence, skipped policy matches and baseline comparability without changing scoring.
+- Compare approved and proposed backups or snapshots offline with `rulescope impact`.
+  Review exposure changes, affected policy IDs, source and service changes, field differences and lost coverage.
+- Add optional CI gates for new or escalated findings and for loss of coverage.
+
+## 0.4.3 (2026-12-15)
 
 ### Audit accuracy
 - Reject failed or incomplete usage exports. Only explicit zero counts qualify for unused-rule findings.
