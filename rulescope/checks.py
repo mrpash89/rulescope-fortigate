@@ -7,7 +7,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from . import confidence, defaults, exposure, firmware, hardening, practices
+from . import confidence, defaults, exceptions, exposure, firmware, hardening, practices
 from .catalog import (AREAS, CHECKS, EFFORT, INTRODUCED_0_4, RATIO_CHECKS, REMOVABLE_CHECKS, SEVERITY_ORDER,
                       compliance_refs, disable_cli, finding, label, q)
 from .model import iso_epoch, upgrade
@@ -367,7 +367,8 @@ def check_objects(snap: Dict[str, Any]) -> List[Dict[str, Any]]:
             observed = services if key in ("services", "servicegrps") else addresses
             counts = typed.get(key, {}) if typed is not None else refs
             if name not in observed and counts.get(name) == 0:
-                out.append(finding("UNUSED_OBJECT", obj=name, detail=f"{path} {q(name)} is not referenced.",
+                out.append(finding("UNUSED_OBJECT", obj=name, object_type=path,
+                    detail=f"{path} {q(name)} is not referenced.",
                     cli=[f"config {path}", f"    delete {q(name)}", "end"]))
     return out
 
@@ -441,7 +442,8 @@ def check_vpn(snap: Dict[str, Any], r: Resolver, wan: Set[str]) -> List[Dict[str
     for p1 in snap.get("ipsec_p1", {}).values():
         weak, serious = _weak_items(p1.get("proposal", []), p1.get("dhgrp"))
         if weak:
-            out.append(finding("VPN_WEAK_CRYPTO", obj=p1["name"], severity="medium" if serious else "low",
+            out.append(finding("VPN_WEAK_CRYPTO", obj=p1["name"], object_type="vpn ipsec phase1-interface",
+                               severity="medium" if serious else "low",
                 detail=f"Phase 1 '{p1['name']}' allows {', '.join(weak)}.",
                 cli=["config vpn ipsec phase1-interface", f"    edit {q(p1['name'])}",
                      "        set proposal aes256-sha256 aes256gcm-prfsha384", "        set dhgrp 21 20 14",
@@ -453,7 +455,8 @@ def check_vpn(snap: Dict[str, Any], r: Resolver, wan: Set[str]) -> List[Dict[str
     for p2 in snap.get("ipsec_p2", {}).values():
         weak, serious = _weak_items(p2.get("proposal", []), p2.get("dhgrp") if p2.get("pfs") != "disable" else None)
         if weak:
-            out.append(finding("VPN_WEAK_CRYPTO", obj=p2["name"], severity="medium" if serious else "low",
+            out.append(finding("VPN_WEAK_CRYPTO", obj=p2["name"], object_type="vpn ipsec phase2-interface",
+                               severity="medium" if serious else "low",
                 detail=f"Phase 2 '{p2['name']}' (tunnel {p2.get('phase1name') or '?'}) allows {', '.join(weak)}.",
                 cli=["config vpn ipsec phase2-interface", f"    edit {q(p2['name'])}",
                      "        set proposal aes256-sha256 aes256gcm", "        set dhgrp 21 20 14",
@@ -637,7 +640,9 @@ def analysis_notes(snap: Dict[str, Any], wan: Set[str]) -> List[str]:
 
 
 def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[str, Any]] = None,
-            advisories: Optional[Dict[str, Any]] = None, lifecycle_table: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            advisories: Optional[Dict[str, Any]] = None, lifecycle_table: Optional[Dict[str, Any]] = None,
+            exception_registry: Optional[exceptions.Registry] = None, *,
+            original_device: Optional[Dict[str, Any]] = None, redaction_map: Optional[dict] = None) -> Dict[str, Any]:
     """`baseline` is an earlier snapshot or an earlier analysis result (findings JSON).
     `advisories` is the result of firmware.AdvisoryClient.lookup() for this device's version (None: not checked)."""
     snap = upgrade(snap)
@@ -657,6 +662,8 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
     for f in findings:
         if f["policyid"] is not None:
             f["uuid"] = uuids.get(f["policyid"])
+        elif "object_type" not in f:
+            f["object_type"] = exceptions.object_type(f["check"])
         f["compliance"] = compliance_refs(f["check"])
         f.setdefault("effort", EFFORT[f["check"]])
     findings.sort(key=lambda f: (SEVERITY_ORDER[f["severity"]], f["check"], f["policyid"] or 0, f["object"] or ""))
@@ -679,6 +686,12 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
         evaluated.discard("STALE")
     if not coverage_complete:
         evaluated -= _MATCH_CHECKS
+    # The security score, practices and historical comparisons always use the full evidence.
+    summary = None
+    actionable = findings
+    if exception_registry is not None:
+        summary = exception_registry.apply(snap, findings, original_device=original_device, mapping=redaction_map)
+        actionable = [f for f in findings if not exceptions.active(f)]
     result = {
         "tool": "rulescope", "device": snap["device"], "source": snap["source"],
         "collected_at": snap["collected_at"], "counter_since": snap.get("counter_since"),
@@ -686,11 +699,13 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
         "usage_source": snap.get("usage_source"), "notes": analysis_notes(snap, wan),
         "stale_days": stale_days, "stats": st, "wan_interfaces": sorted(wan), "wan_reasons": wan_why,
         "severity_counts": {k: sev_counts.get(k, 0) for k in SEVERITY_ORDER},
-        **sc, "cleanup": cleanup(snap, findings), "top_actions": top_actions(findings),
-        "quick_wins": quick_wins(findings), "exposure": exp_rows, "findings": findings,
+        **sc, "cleanup": cleanup(snap, actionable), "top_actions": top_actions(actionable),
+        "quick_wins": quick_wins(actionable), "exposure": exp_rows, "findings": findings,
         "evaluated": sorted(evaluated), "policy_coverage_complete": coverage_complete, "firmware": fw,
         "change_log": (snap.get("change_log") or [])[:50],
     }
+    if summary is not None:
+        result["exceptions"] = summary
     result["practices"] = practices.evaluate(snap, result, wan)
     result["confidence"] = confidence.assess(snap, result, skipped)
     if fw["advisories"]["error"] and fw["advisories"]["mode"] != "off":

@@ -8,7 +8,8 @@ from typing import Any, Dict, List
 from . import __version__
 from .catalog import AREAS, CHECKS, CONTROL_NAMES, EFFORT, EFFORT_LABEL, SEV_LABEL, SEVERITY_ORDER
 from .practices import DOMAINS, SOURCES, STATUS_LABEL
-from .report import _e, _grouped, _target, _ts, _worst, executive_summary, internet_services, remediation_cli
+from .report import (_e, _grouped, _target, _ts, _worst, exception_summary, executive_summary,
+                     internet_services, remediation_cli)
 from .safety import safe_url
 from .ui import AREA_VAR, CONTROLS, CSS, LOGO, THEME_HEAD, THEME_JS, html_open
 
@@ -230,6 +231,33 @@ def _summary(result: Dict[str, Any], name: str, redacted: bool) -> str:
             '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>')
     note = (f'<div class="note">{icon}<div>{"".join(f"<p>{_e(n)}</p>" for n in notes)}</div></div>' if notes else "")
     return _sec("summary", "Executive summary", f'<div class="summary">{paras}</div>{note}')
+
+
+def _exceptions(result: Dict[str, Any]) -> str:
+    summary = result.get("exceptions")
+    if not summary:
+        return ""
+    rows = []
+    for f in result["findings"]:
+        x = f.get("exception")
+        if not x:
+            continue
+        active = x["status"] == "active"
+        state = "Active" if active else "Expired / open"
+        kind = f.get("object_type")
+        target = f"{kind} / {_target(f)}" if kind else _target(f)
+        rows.append(f'<tr><td><span class="pill {"info" if active else "medium"}">{state}</span></td>'
+                    f'<td>{_e(x["expires"])}</td><td>{_pill(f["severity"])} '
+                    f'<a href="#check-{_e(f["check"])}">{_e(f["check"])}</a></td>'
+                    f'<td>{_e(target)}</td><td>{_e(x["owner"])}</td><td>{_e(x["reason"])}</td></tr>')
+    body = (f'<p class="lede">{_e(exception_summary(summary))}</p>'
+            '<p>Active exceptions stay in the security score. Expired exceptions count as open findings.</p>')
+    if rows:
+        body += _tw("<th>Status</th><th>Expires (UTC)</th><th>Check</th><th>Target</th>"
+                    "<th>Owner</th><th>Reason</th>", rows)
+    elif not summary["in_scope"]:
+        body += "<p>No entries for this device and VDOM.</p>"
+    return _sec("exceptions", "Audit exceptions", body)
 
 
 def _actions(result: Dict[str, Any]) -> str:
@@ -474,7 +502,10 @@ def _findings(result: Dict[str, Any]) -> str:
             rows = []
             for f in items:
                 sev_mark = _pill(f["severity"]) + " " if f["severity"] != worst else ""
-                text = f"{_target(f)} {f['detail']}".lower()
+                status = f.get("exception", {}).get("status")
+                if status:
+                    sev_mark += f'<a href="#exceptions">Exception {_e(status)}</a> '
+                text = f"{_target(f)} {f['detail']} {status or ''}".lower()
                 tgt = (f'<a href="{_e(safe_url(f["url"]))}" target="_blank" rel="noopener">{_e(_target(f))}</a>' if safe_url(f.get("url"))
                        and f["policyid"] is None else _e(_target(f)))
                 rows.append(f'<tr data-sev="{f["severity"]}" data-text="{_e(text)}"><td class="id">{sev_mark}{tgt}</td>'
@@ -665,6 +696,8 @@ def _nav(result: Dict[str, Any]) -> str:
         per_area[f["area"]] = per_area.get(f["area"], 0) + 1
     items = [("overview", "Overview", "", ""), ("confidence", "Audit confidence", "", ""),
              ("summary", "Executive summary", "", "")]
+    if result.get("exceptions"):
+        items.append(("exceptions", "Audit exceptions", "", str(result["exceptions"]["active"])))
     if result.get("top_actions"):
         items.append(("actions", "Priority actions", "", str(len(result["top_actions"]))))
     if result.get("quick_wins"):
@@ -720,7 +753,7 @@ def html_report(result: Dict[str, Any], snap: Dict[str, Any], client: str = "", 
             "coverage is provable from the configuration; FQDN, geography, ISDB and VIP objects are treated conservatively. "
             "Best-practice items and compliance references are indicative and do not replace a formal certification.</p></footer>")
     body = "".join([_overview(result, name, auditor), _confidence(result),
-                    _summary(result, name, redacted), _actions(result), _quick_wins(result),
+                    _summary(result, name, redacted), _exceptions(result), _actions(result), _quick_wins(result),
                     _progress(result), _practices(result), _exposure(result), _firmware(result), _findings(result),
                     _changes(result), _compliance(result), _remediation(result), _inventory(result, snap), foot])
     return (f'{html_open(palette)}<head><meta charset="utf-8">'

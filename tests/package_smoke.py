@@ -73,6 +73,15 @@ def main():
         assert compared['device']['hostname'] == 'FIREWALL'
         assert compared['comparison']['new'] == compared['comparison']['resolved'] == []
         assert audit['confidence']['level'] == 'Partial'
+        approvals = {'version': 1, 'exceptions': [{
+            'device': {'hostname': 'FGT-LAB'}, 'vdom': 'root', 'check': 'EXPOSED_RISKY',
+            'policy_uuid': '11111111-0000-0000-0000-000000000032', 'expires': '9999-12-31',
+            'owner': 'Network team', 'reason': 'Synthetic package test'}]}
+        (root / 'approvals.json').write_text(json.dumps(approvals), encoding='utf-8')
+        run([command, 'analyze', snapshot, '--exceptions', 'approvals.json', '--json', 'exceptions.json'])
+        tracked = json.loads((root / 'exceptions.json').read_text(encoding='utf-8'))
+        assert tracked['exceptions']['active'] == 1
+        assert tracked['score'] == audit['score']
         run([command, 'impact', snapshot, 'sample.conf', '--fail-on-new', 'info', '--html', 'impact.html',
              '--json', 'impact.json'])
         assert not json.loads((root / 'impact.json').read_text(encoding='utf-8'))['new_findings']
@@ -82,7 +91,7 @@ def main():
         run([command, 'audit', '--config', 'sample.conf', '--advisories', 'off', '--fail-on', 'info'], expected=2)
         run([command, 'analyze', snapshot, '--unknown-option'], expected=2)
         print(f'Installed rulescope {installed["metadata"]}: CLI, snapshot, reports, '
-              'redacted baseline, diff, impact and failure exits passed.')
+              'redacted baseline, exceptions, diff, impact and failure exits passed.')
 
 
 if __name__ == '__main__':

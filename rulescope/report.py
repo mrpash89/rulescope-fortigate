@@ -10,7 +10,7 @@ from collections import OrderedDict
 from html import escape
 from typing import Any, Dict, List, Optional
 
-from . import confidence
+from . import confidence, exceptions
 from .catalog import AREAS, CHECKS, EFFORT_LABEL, SEVERITY_ORDER, q
 from .safety import clean, clean_multiline, csv_cell
 
@@ -89,7 +89,8 @@ def remediation_cli(result: Dict[str, Any], only: Optional[set] = None, safe_onl
     vdom_blocks: List[str] = []
     global_blocks: List[str] = []
     withheld_blocks: List[str] = []
-    seen = set()
+    # Different checks can suggest the identical change on a shared target.
+    seen = {(f["cli_scope"], tuple(f["cli"])) for f in result["findings"] if exceptions.active(f)}
     for check, items in _grouped(result["findings"]).items():
         if only is not None and check not in only:
             continue
@@ -152,13 +153,18 @@ def guard_script(text: str) -> str:
 def findings_csv(result: Dict[str, Any]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["severity", "check", "title", "area", "effort", "policy_id", "object", "detail", "recommendation",
-                "compliance", "reference", "owner", "status", "notes"])
+    tracking = "exceptions" in result
+    fields = ["severity", "check", "title", "area", "effort", "policy_id", "object", "detail", "recommendation",
+              "compliance", "reference", "owner", "status", "notes"]
+    w.writerow(fields + (["expires", "policy_uuid", "object_type"] if tracking else []))
     for f in result["findings"]:
+        decision = f.get("exception", {})
+        extra = [decision.get("expires", ""), f.get("uuid") or "", f.get("object_type") or ""] if tracking else []
         w.writerow([csv_cell(clean(v)) for v in (
             f["severity"], f["check"], f["title"], f["category"], EFFORT_LABEL.get(f.get("effort", ""), ""),
             f["policyid"] if f["policyid"] is not None else "", f["object"] or "", f["detail"], f["recommendation"],
-            "; ".join(f.get("compliance", [])), f.get("url", ""), "", "", "")])
+            "; ".join(f.get("compliance", [])), f.get("url", ""), decision.get("owner", ""),
+            decision.get("status", "open" if tracking else ""), decision.get("reason", ""), *extra)])
     return "\ufeff" + buf.getvalue()  # BOM so Excel opens UTF-8 (Hebrew names) correctly
 
 
@@ -173,6 +179,12 @@ def practices_csv(result: Dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------- console
+
+def exception_summary(x: dict) -> str:
+    return (f"Audit exceptions as of {x['as_of']} UTC | {x['active']} active, {x['expired']} expired, "
+            f"{x['unmatched']} unmatched in this scope | {x['open']} open findings "
+            f"({x['open_by_severity']['high']} high)")
+
 
 def console_summary(result: Dict[str, Any]) -> str:
     d, s, c = result["device"], result["stats"], result["cleanup"]
@@ -212,11 +224,19 @@ def console_summary(result: Dict[str, Any]) -> str:
         out.extend("  " + note for note in comp.get("comparison_notes", []))
         out.append(f"Since {comp['baseline_date'][:10]}: score {comp['score_before']} -> {result['score']}, "
                    f"{len(comp['resolved'])} resolved, {len(comp['new'])} new, {comp['persisting']} persisting")
+    if result.get("exceptions"):
+        out.extend(("", exception_summary(result["exceptions"])))
+        for f in result["findings"]:
+            x = f.get("exception")
+            if x:
+                out.append(f"  {x['status'].upper()} {f['check']} / {_target(f)} / {x['owner']} / "
+                           f"expires {x['expires']} / {x['reason']}")
     out.append("")
     for check, items in _grouped(result["findings"]).items():
         out.append(f"[{_worst(items).upper():6}] {CHECKS[check][2]} x{len(items)}")
         for f in items[:5]:
-            out.append(f"           - {f['detail']}")
+            marker = f"[exception {f['exception']['status']}] " if f.get("exception") else ""
+            out.append(f"           - {marker}{f['detail']}")
         if len(items) > 5:
             out.append(f"           ... {len(items) - 5} more")
     for n in result.get("notes", []):
@@ -231,7 +251,9 @@ from .ui import CSS  # noqa: E402,F401  (shared stylesheet, re-exported for flee
 
 def executive_summary(result: Dict[str, Any], name: str) -> List[str]:
     sc, c = result["severity_counts"], result["cleanup"]
-    high_f = sorted((f for f in result["findings"] if f["severity"] == "high"),
+    if result.get("exceptions"):
+        sc = result["exceptions"]["open_by_severity"]
+    high_f = sorted((f for f in result["findings"] if f["severity"] == "high" and not exceptions.active(f)),
                     key=lambda f: -AREAS[f["area"]][1])
     highs = OrderedDict((f["title"], 1) for f in high_f)
     paras = []
@@ -242,7 +264,9 @@ def executive_summary(result: Dict[str, Any], name: str) -> List[str]:
         p += (f" {sc['high']} high-severity issue{'s' if sc['high'] != 1 else ''} need{'s' if sc['high'] == 1 else ''} "
               f"prompt attention, including: {'; '.join(top)}.")
     else:
-        p += " No high-severity issues were found."
+        p += " No high-severity issues are open." if result.get("exceptions") else " No high-severity issues were found."
+    if result.get("exceptions"):
+        p += " The score includes findings with active exceptions."
     paras.append(p)
     n_exp = internet_services(result)
     risky = sorted({svc for x in result.get("exposure", []) for svc in x.get("risky", [])})

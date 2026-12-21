@@ -18,7 +18,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional
 
-from . import __version__, checks, diff, firmware, fleet, impact, impact_report, notify, report, source
+from . import __version__, checks, diff, exceptions, firmware, fleet, impact, impact_report, notify, report, source
 from .api import ApiError, cert_fingerprint
 from .catalog import SEVERITY_ORDER
 from .redact import redact
@@ -136,6 +136,7 @@ def _outputs(snap: Dict[str, Any], args: argparse.Namespace) -> int:
         baseline = b if "findings" in b else source.load_snapshot(args.baseline)
         if "findings" not in baseline:
             apply_wan(baseline, args.wan, args.not_wan)
+    original_device = snap["device"]
     redacted = False
     if args.redact:
         if baseline is not None and "findings" in baseline:
@@ -150,7 +151,8 @@ def _outputs(snap: Dict[str, Any], args: argparse.Namespace) -> int:
     adv_client = _advisor(args)
     adv = adv_client.lookup(snap["device"].get("version")) if adv_client else None
     result = checks.analyze(snap, stale_days=args.stale_days, baseline=baseline, advisories=adv,
-                            lifecycle_table=_lifecycle(args))
+                            lifecycle_table=_lifecycle(args), exception_registry=args.exception_registry,
+                            original_device=original_device, redaction_map=mapping if redacted else None)
     print(report.console_summary(result))
     print()
     if args.html:
@@ -166,7 +168,7 @@ def _outputs(snap: Dict[str, Any], args: argparse.Namespace) -> int:
         _write(args.cli, report.remediation_cli(result))
     if args.fail_on:
         limit = SEVERITY_ORDER[args.fail_on]
-        if any(SEVERITY_ORDER[f["severity"]] <= limit for f in result["findings"]):
+        if any(SEVERITY_ORDER[f["severity"]] <= limit for f in result["findings"] if not exceptions.active(f)):
             return 2
     return 0
 
@@ -212,7 +214,7 @@ def _add_outputs(p: argparse.ArgumentParser) -> None:
     g.add_argument("--redact", action="store_true", help="Pseudonymize names, IPs, hostname and serial in all outputs")
     g.add_argument("--redact-map", help="With --redact: write the pseudonym mapping here (keep it private)")
     g.add_argument("--fail-on", choices=["high", "medium", "low", "info"],
-                   help="Exit 2 if any finding at or above this severity (for CI/cron)")
+                   help="Exit 2 if any open finding meets or exceeds this severity")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -286,7 +288,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     fw.add_argument("--json", help="Write the results as JSON here")
     _add_firmware(fw)
 
+    for command in (a, n, f):
+        command.add_argument("--exceptions", metavar="FILE", help="Local JSON file of time-limited audit exceptions")
     args = ap.parse_args(argv)
+    args.exception_registry = None
+    if getattr(args, "exceptions", None) is not None:
+        try:
+            args.exception_registry = exceptions.Registry.load(args.exceptions)
+            for key in ("html", "json", "csv", "practices_csv", "cli", "redact_map"):
+                output = getattr(args, key, None)
+                if output and os.path.exists(output) and os.path.samefile(output, args.exceptions):
+                    raise ValueError("choose an output path separate from the exceptions file")
+        except (OSError, ValueError, RecursionError) as exc:
+            raise SystemExit(f"Invalid exceptions file: {exc}") from None
 
     if getattr(args, "redact", False) and getattr(args, "save_snapshot", None):
         ap.error("--redact cannot be combined with --save-snapshot; use collect separately to save a private snapshot")
@@ -401,12 +415,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         summary = fleet.run(devices, args.out, args.snapshots, workers=args.workers, stale_days=args.stale_days,
                             baseline_days=args.baseline_days, auditor=args.auditor, webhook=_webhook(args),
                             syslog_target=args.syslog, advisor=_advisor(args), lifecycle=_lifecycle(args),
-                            palette=args.palette)
+                            palette=args.palette, exception_registry=args.exception_registry)
         for r in summary["devices"]:
             if r["status"] == "ok":
+                extra = ""
+                if r.get("exceptions"):
+                    stats = r["exceptions"]
+                    extra = f"  open={stats['open']} active={stats['active']} expired={stats['expired']}"
                 print(f"{r['name']:24} {r['grade']} {r['score']:3d}  high={r['sev']['high']} "
                       f"confidence={r['confidence']['level']} "
-                      f"changes={r.get('changes', 0)} alerts={len(r.get('alerts', []))}")
+                      f"changes={r.get('changes', 0)} alerts={len(r.get('alerts', []))}{extra}")
             else:
                 print(f"{r['name']:24} ERROR {r.get('error')}")
             if r.get("notify_error"):

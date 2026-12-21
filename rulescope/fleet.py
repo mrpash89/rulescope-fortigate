@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from typing import Any, Callable, Dict, List, Optional
 
-from . import __version__, checks, confidence, diff, firmware, net, notify, report, source
+from . import __version__, checks, confidence, diff, exceptions, firmware, net, notify, report, source
 from .catalog import CHECKS, SEV_LABEL, SEVERITY_ORDER
 from .safety import makedirs_restricted, write_restricted
 from .ui import CONTROLS, THEME_HEAD, THEME_JS, html_open
@@ -121,7 +121,7 @@ def _recent_alerts(path: str, new: List[str], now_iso: str) -> List[Dict[str, st
 def audit_device(dev: Dict[str, Any], out_dir: str, snap_dir: str, stale_days: int = 90, baseline_days: int = 30,
                  auditor: str = "", notifier: Optional[Callable[[str, List[str], int], None]] = None,
                  advisor: Optional[firmware.AdvisoryClient] = None, lifecycle: Optional[Dict[str, Any]] = None,
-                 palette: str = "harbor") -> Dict[str, Any]:
+                 palette: str = "harbor", exception_registry: Optional[exceptions.Registry] = None) -> Dict[str, Any]:
     row: Dict[str, Any] = {"name": dev["name"], "label": dev.get("label", dev["name"]), "group": dev.get("group", ""),
                            "host": dev.get("host") or os.path.basename(dev.get("config") or ""), "vdom": dev["vdom"],
                            "status": "error", "when": _dt.datetime.now().strftime("%Y-%m-%d %H:%M")}
@@ -146,7 +146,8 @@ def audit_device(dev: Dict[str, Any], out_dir: str, snap_dir: str, stale_days: i
         base_path = source.pick_baseline(sdir, path, baseline_days)
         baseline = source.load_snapshot(base_path) if base_path else None
         adv = advisor.lookup(snap["device"].get("version")) if advisor else None
-        res = checks.analyze(snap, stale_days=stale_days, baseline=baseline, advisories=adv, lifecycle_table=lifecycle)
+        res = checks.analyze(snap, stale_days=stale_days, baseline=baseline, advisories=adv, lifecycle_table=lifecycle,
+                             exception_registry=exception_registry)
 
         ddir = os.path.join(out_dir, source.safe_name(dev["name"]))
         makedirs_restricted(ddir)
@@ -199,6 +200,8 @@ def audit_device(dev: Dict[str, Any], out_dir: str, snap_dir: str, stale_days: i
                    "critical": cnt.get("critical", 0)},
             "quick_wins": len(res.get("quick_wins") or []),
         })
+        if "exceptions" in res:
+            row["exceptions"] = res["exceptions"]
         source.prune(sdir)
     except Exception as e:  # one bad device must not stop the fleet run
         row["error"] = f"{type(e).__name__}: {e}"
@@ -209,7 +212,8 @@ def audit_device(dev: Dict[str, Any], out_dir: str, snap_dir: str, stale_days: i
 def run(devices: List[Dict[str, Any]], out_dir: str, snap_dir: str, workers: int = 6, stale_days: int = 90,
         baseline_days: int = 30, auditor: str = "", webhook: Optional[str] = None,
         syslog_target: Optional[str] = None, advisor: Optional[firmware.AdvisoryClient] = None,
-        lifecycle: Optional[Dict[str, Any]] = None, palette: str = "harbor") -> Dict[str, Any]:
+        lifecycle: Optional[Dict[str, Any]] = None, palette: str = "harbor",
+        exception_registry: Optional[exceptions.Registry] = None) -> Dict[str, Any]:
     makedirs_restricted(out_dir)
     for d in devices:
         if d.get("host") and d.get("insecure") and not d.get("pin_sha256"):
@@ -225,7 +229,7 @@ def run(devices: List[Dict[str, Any]], out_dir: str, snap_dir: str, workers: int
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
         rows = list(ex.map(lambda d: audit_device(d, out_dir, snap_dir, stale_days, baseline_days, auditor,
                                                   notifier if (webhook or syslog_target) else None, advisor,
-                                                  lifecycle, palette), devices))
+                                                  lifecycle, palette, exception_registry), devices))
     rows.sort(key=lambda r: (r.get("group", ""), r["name"]))
     summary = {"generated": _dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "devices": rows,
                "lifecycle": firmware.lifecycle_table(_dt.date.today().isoformat(), lifecycle)}
@@ -295,8 +299,13 @@ def dashboard(summary: Dict[str, Any], palette: str = "harbor") -> str:
         fw_cell = f'<span class="pill {cls}">{e(txt)}</span>'
         fw_rank = {"eos": 0, "eoes": 1, "eoes_soon": 2, "unknown": 3, "supported": 4}.get(fw["status"], 3) - (5 if fw.get("kev") else 0)
         bp = r.get("bp") or {"pass": 0, "assessed": 0, "percent": 0}
+        approvals = ""
+        if r.get("exceptions"):
+            x = r["exceptions"]
+            approvals = (f'<div><a href="{link}#exceptions">Exceptions: {e(x["active"])} active, '
+                         f'{e(x["expired"])} expired</a> / {e(x["open_by_severity"]["high"])} open high</div>')
         trs.append(
-            f'<tr><td><a href="{link}"><b>{e(r["label"])}</b></a><div class="dim">{e(r["name"])}, {e(r.get("hostname"))}</div></td>'
+            f'<tr><td><a href="{link}"><b>{e(r["label"])}</b></a><div class="dim">{e(r["name"])}, {e(r.get("hostname"))}</div>{approvals}</td>'
             f'<td>{e(r.get("group"))}</td><td class="mono">{e(r["host"])}</td><td>{e(r.get("model"))}</td>'
             f'<td class="mono">{e(r.get("version"))}</td><td data-v="{fw_rank}">{fw_cell}</td>'
             f'<td data-v="{r["score"]}"><span class="pill {grade_cls(r["grade"])}">{e(r["grade"])}</span> <b>{r["score"]}</b> {dtxt}</td>'
