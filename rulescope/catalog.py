@@ -438,12 +438,15 @@ def compliance_refs(check: str) -> List[str]:
 
 def finding(cid: str, *, policyid: Optional[int] = None, obj: Optional[str] = None,
             detail: str = "", cli: Optional[List[str]] = None, cli_scope: str = "vdom",
-            cli_safe: bool = True, severity: Optional[str] = None, url: Optional[str] = None) -> Dict[str, Any]:
+            cli_safe: bool = True, severity: Optional[str] = None, url: Optional[str] = None,
+            object_type: Optional[str] = None) -> Dict[str, Any]:
     sev, area, title, why, rec = CHECKS[cid]
     f = {"check": cid, "severity": severity or sev, "area": area, "category": AREAS[area][0],
          "title": title, "why": why, "recommendation": rec, "policyid": policyid, "uuid": None,
          "object": clean(obj), "detail": clean(detail), "cli": cli or [], "cli_scope": cli_scope, "cli_safe": cli_safe,
          "effort": EFFORT[cid]}
+    if object_type:
+        f["object_type"] = object_type
     if url:
         f["url"] = url
     return f

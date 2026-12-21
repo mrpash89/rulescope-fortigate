@@ -131,11 +131,68 @@ Useful options:
 | `--advisories online` | Look up known CVEs for this FortiOS version in the NIST NVD (section 4) |
 | `--palette forest` | Default palette of the report: `harbor`, `forest`, `ocean`, `graphite`, `contrast`. Readers can still switch it, and light/dark. |
 | `--practices-csv baseline.csv` | The best-practice baseline as a spreadsheet with owner and target-date columns |
-| `--fail-on high` | Exit code 2 when anything at that severity or above is found (cron/CI) |
+| `--exceptions FILE` | Apply a local, time-limited [audit exception](#time-limited-audit-exceptions) file to this run. |
+| `--fail-on high` | Exit code 2 when any open finding meets or exceeds the selected severity. |
 | `--host 192.0.2.1:8443`, `--vdom DMZ` | Non-default admin port, other VDOM |
 | `--pin-sha256 FP` / `--ca-file ca.pem` | Certificate check: pin the self-signed certificate, or verify against your CA. `--insecure` turns checks off and is for a lab only, because anyone on the path could capture the token. |
 
 `--redact` cannot be combined with `--save-snapshot`: saved snapshots retain the original data needed for later analysis. Use `collect` separately to save a private snapshot. Client and auditor labels are supplied explicitly and are kept as entered.
+
+### Time-limited audit exceptions
+
+Use `--exceptions` with `audit`, `analyze` or `fleet` to record accepted risks without losing the original evidence. The file is optional. An audit without it treats every finding as open.
+
+Try the [synthetic example](examples/audit-exceptions.json) with the sample firewall. The example includes one policy decision and one expired interface decision.
+
+```bash
+rulescope audit --config tests/sample.conf --exceptions examples/audit-exceptions.json \
+  --html review.html --json review.json --csv review.csv --cli review.txt
+rulescope analyze snapshot.json --exceptions approvals.json --fail-on high
+rulescope fleet --inventory fleet.ini --exceptions approvals.json --out site
+```
+
+**Create a decision from a private audit.** Copy the device, VDOM and exact check ID from the findings JSON. For a policy copy its `uuid` into `policy_uuid`. For an object copy `object_type` and `object` into `object.type` and `object.name`. Use exactly one target per decision.
+
+```json
+{
+  "version": 1,
+  "exceptions": [
+    {
+      "device": {"serial": "LAB-001"},
+      "vdom": "root",
+      "check": "EXPOSED_RISKY",
+      "policy_uuid": "11111111-0000-0000-0000-000000000032",
+      "owner": "Network operations",
+      "reason": "Migration approved under CHG-1042",
+      "expires": "2030-02-28"
+    },
+    {
+      "device": {"hostname": "FGT-LAB"},
+      "vdom": "root",
+      "check": "UNUSED_OBJECT",
+      "object": {"type": "firewall address", "name": "Spare host"},
+      "owner": "Branch engineering",
+      "reason": "Reserved for the planned branch cutover",
+      "expires": "2030-03-15"
+    }
+  ]
+}
+```
+
+- **Device and VDOM.** Use the serial when present. A backup without a serial uses its hostname. Make sure those hostnames are unique across the fleet. A hostname decision cannot apply to a serial-bearing snapshot. Names, VDOMs, types and check IDs match exactly.
+- **Policy identity.** A policy number can be reused. A decision follows a unique, nonzero UUID across renumbering. Missing or duplicate UUIDs leave findings open. UUID matching ignores letter case. A different check on the same target stays open.
+- **Expiry.** The first inactive day is `expires`, starting at 00:00 UTC. For example, `2030-02-28` is active through February 27 UTC. Every audit uses the current UTC date, including reanalysis of an older snapshot. Existing reports are static. Run the audit again to see expired decisions reopen.
+- **Validation.** Owner, reason and expiry are mandatory. Unknown fields or checks, wildcards, duplicate decisions, invalid dates and numeric policy IDs stop the run before collection. Replace an existing decision to renew it. Keep the approval history in version control with restricted access.
+
+| Output | Effect of an active decision |
+|---|---|
+| Score, grade, confidence, severity totals, practices and baseline | All findings remain. Accepting a risk never marks it resolved. |
+| Console, HTML, JSON and findings CSV | Show active and expired decisions with owner, reason and expiry. JSON includes `exceptions.open_by_severity` and unmatched decisions counted within the device and VDOM. |
+| Priority actions, quick wins, cleanup and generated scripts | Exclude active findings. An identical command suggested by another check is withheld as well. Inspect the original evidence before acting. |
+| Audit CI gate | `--fail-on` checks open findings, including expired ones. Pre-change `impact` uses its own gates and never consumes audit exceptions. |
+| Fleet | Each device report applies only its scoped decisions. The dashboard summarizes counts. Raw snapshots contain no approval data. |
+
+Keep the file and reports private. Anyone able to edit the file can affect the audit gate. Use a trusted copy in CI. `--redact` matches the original identifiers and replaces the owner and reason with `redacted`. Dates and decision status stay visible.
 
 ### Review a change before deployment
 
@@ -315,7 +372,7 @@ Configs you audit may come from anyone, so rulescope treats every name, comment 
 
 Found a security problem? Report it privately, not in a public issue: see [SECURITY.md](SECURITY.md).
 
-## Limits (v0.5.0)
+## Limits (v0.6.0)
 
 - IPv4 coverage math; IPv6 addresses in unified policies are compared by name.
 - Firewall policies, local-in policies, VPN and system settings; proxy and DoS policies are not analyzed yet. Security policies (NGFW policy-based mode), IPv6 policies of FortiOS before 6.4 and IPv6 virtual IPs are not analyzed either: when a device has any, the report says so in its notes instead of showing a clean rule base.
