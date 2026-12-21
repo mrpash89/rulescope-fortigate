@@ -72,12 +72,17 @@ def main():
         compared = json.loads((root / 'comparison.json').read_text(encoding='utf-8'))
         assert compared['device']['hostname'] == 'FIREWALL'
         assert compared['comparison']['new'] == compared['comparison']['resolved'] == []
+        assert audit['confidence']['level'] == 'Partial'
+        run([command, 'impact', snapshot, 'sample.conf', '--fail-on-new', 'info', '--html', 'impact.html',
+             '--json', 'impact.json'])
+        assert not json.loads((root / 'impact.json').read_text(encoding='utf-8'))['new_findings']
+        assert 'Pre-change impact' in (root / 'impact.html').read_text(encoding='utf-8')
         run([command, 'diff', snapshot, snapshot, '--json', 'diff.json'])
         assert json.loads((root / 'diff.json').read_text(encoding='utf-8'))['empty']
         run([command, 'audit', '--config', 'sample.conf', '--advisories', 'off', '--fail-on', 'info'], expected=2)
         run([command, 'analyze', snapshot, '--unknown-option'], expected=2)
         print(f'Installed rulescope {installed["metadata"]}: CLI, snapshot, reports, '
-              'redacted baseline, diff and failure exits passed.')
+              'redacted baseline, diff, impact and failure exits passed.')
 
 
 if __name__ == '__main__':

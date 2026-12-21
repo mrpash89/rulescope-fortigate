@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from typing import Any, Callable, Dict, List, Optional
 
-from . import __version__, checks, diff, firmware, net, notify, report, source
+from . import __version__, checks, confidence, diff, firmware, net, notify, report, source
 from .catalog import CHECKS, SEV_LABEL, SEVERITY_ORDER
 from .safety import makedirs_restricted, write_restricted
 from .ui import CONTROLS, THEME_HEAD, THEME_JS, html_open
@@ -176,7 +176,8 @@ def audit_device(dev: Dict[str, Any], out_dir: str, snap_dir: str, stale_days: i
         recent = _recent_alerts(os.path.join(ddir, "recent-alerts.json"), alerts, res["collected_at"])
         bp, fw = res["practices"], res["firmware"]
         hist = _history(os.path.join(ddir, "history.json"),
-                        {"t": res["collected_at"], "score": res["score"], "grade": res["grade"], "bp": bp["percent"],
+                        {"evidence": confidence.signature(res),
+                         "t": res["collected_at"], "score": res["score"], "grade": res["grade"], "bp": bp["percent"],
                          **{k: res["severity_counts"][k] for k in ("high", "medium", "low")}})
         dv = res["device"]
         cnt = fw["advisories"].get("counts") or {}
@@ -185,6 +186,9 @@ def audit_device(dev: Dict[str, Any], out_dir: str, snap_dir: str, stale_days: i
             "score": res["score"], "grade": res["grade"], "areas": res["areas"], "sev": res["severity_counts"],
             "exposed": report.internet_services(res), "risky": res["stats"].get("exposed_risky", 0),
             "cleanup": res["cleanup"]["percent"], "changes": changes, "alerts": alerts, "recent_alerts": recent,
+            "confidence": res["confidence"],
+            "baseline_comparable": res.get("comparison", {}).get("score_comparable"),
+            "trend_comparable": len(hist) >= 2 and hist[-2].get("evidence") == hist[-1]["evidence"],
             "prev_score": hist[-2]["score"] if len(hist) >= 2 else None,
             "trend": [h["score"] for h in hist[-30:]], "checks": sorted({f["check"] for f in res["findings"]}),
             "has_changes_page": os.path.exists(os.path.join(ddir, "changes.html")),
@@ -269,6 +273,17 @@ def dashboard(summary: Dict[str, Any], palette: str = "harbor") -> str:
         link = f'{e(source.safe_name(r["name"]))}/report.html'
         delta = "" if r.get("prev_score") is None else r["score"] - r["prev_score"]
         dtxt = "" if delta in ("", 0) else f'<span class="{"delta-up" if delta > 0 else "delta-down"}">{delta:+d}</span>'
+        if r.get("prev_score") is not None and not r.get("trend_comparable"):
+            dtxt = '<span class="dim">Coverage differs or unknown</span>'
+        c = r.get("confidence") or {}
+        detail = confidence.summary(c) + " / " + " / ".join(c["gaps"]) if c else ""
+        evidence = ""
+        if c:
+            unavailable = len(c["unavailable_tables"]) + len(c["unavailable_settings"])
+            evidence = (f'Usage {c["usage_known"]}/{len(c["enabled_ids"])}, '
+                        f'{len(c["match_skipped_ids"])} skipped, {unavailable} unavailable')
+        if r.get("baseline_comparable") is not None:
+            evidence += " / Baseline comparable: " + ("yes" if r["baseline_comparable"] else "no")
         ch = (f'<a href="{e(source.safe_name(r["name"]))}/changes.html">{r["changes"]}</a>' if r.get("has_changes_page")
               else str(r.get("changes", 0)))
         al = f' <span class="pill high">{len(r["alerts"])} alert{"s" if len(r["alerts"]) != 1 else ""}</span>' if r.get("alerts") else ""
@@ -285,6 +300,8 @@ def dashboard(summary: Dict[str, Any], palette: str = "harbor") -> str:
             f'<td>{e(r.get("group"))}</td><td class="mono">{e(r["host"])}</td><td>{e(r.get("model"))}</td>'
             f'<td class="mono">{e(r.get("version"))}</td><td data-v="{fw_rank}">{fw_cell}</td>'
             f'<td data-v="{r["score"]}"><span class="pill {grade_cls(r["grade"])}">{e(r["grade"])}</span> <b>{r["score"]}</b> {dtxt}</td>'
+            f'<td><a href="{link}#confidence" title="{e(detail)}">{e(c.get("level", "Unknown"))}</a>'
+            f'<div class="dim">{e(evidence)}</div></td>'
             f'<td>{_spark(r.get("trend", []))}</td>'
             f'<td data-v="{bp["percent"]}" class="num">{bp["pass"]}/{bp["assessed"]}</td>'
             f'<td data-v="{r["sev"]["high"]}" class="num">{r["sev"]["high"]}</td><td class="num">{r["sev"]["medium"]}</td><td class="num">{r["sev"]["low"]}</td>'
@@ -323,8 +340,8 @@ th[data-sort]:hover{color:var(--link)}.wrap{max-width:1400px}.wrap .kpis{grid-te
 var t=th.closest('table'),b=t.tBodies[0],idx=[].indexOf.call(th.parentNode.children,th),asc=th.dataset.dir!=='asc';th.dataset.dir=asc?'asc':'desc';
 [].slice.call(b.rows).sort(function(x,y){var a=x.cells[idx],c=y.cells[idx];var va=a.dataset.v!==undefined?+a.dataset.v:a.textContent.trim(),
 vc=c.dataset.v!==undefined?+c.dataset.v:c.textContent.trim();return (va>vc?1:va<vc?-1:0)*(asc?1:-1)}).forEach(function(r){b.appendChild(r)})})});</script>"""
-    heads = ["Device", "Group", "Host", "Model", "FortiOS", "Firmware", "Score", "Trend", "Best practice", "High", "Med", "Low",
-             "Exposed", "Cleanup", "Changes"]
+    heads = ["Device", "Group", "Host", "Model", "FortiOS", "Firmware", "Score", "Confidence", "Trend",
+             "Best practice", "High", "Med", "Low", "Exposed", "Cleanup", "Changes"]
     th = "".join(f'<th data-sort>{h}</th>' if h != "Trend" else "<th>Trend</th>" for h in heads)
     return f"""{html_open(palette)}<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Firewall fleet overview</title>{THEME_HEAD}<style>{css}</style></head><body><div class="wrap">

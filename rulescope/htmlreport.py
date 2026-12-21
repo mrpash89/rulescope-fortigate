@@ -65,6 +65,25 @@ def _meter(parts: List[tuple], total: int, label: str) -> str:
     return f'<div class="meter" role="img" aria-label="{_e(label)}">{segs}</div>'
 
 
+def _confidence(result: Dict[str, Any]) -> str:
+    c = result.get("confidence")
+    if not c:
+        return ""
+    n = len(c["enabled_ids"])
+    assessed = c["practices_assessed"]
+    metrics = [(f"{c['usage_known']}/{n}", "Enabled policies with usage"),
+               (c["usage_dated"], "Valid last-use dates"),
+               (f"{c['match_assessed']}/{n}", "Supported policy matches"),
+               (f"{assessed}/{assessed + len(c['practices_unknown'])}", "Automated practices assessed")]
+    cards = "".join(f'<div><div class="n">{_e(v)}</div><div class="l">{label}</div></div>' for v, label in metrics)
+    gaps = "".join(f"<li>{_e(reason)}</li>" for reason in c["gaps"])
+    body = ('<p class="lede">Confidence measures available evidence. It does not affect the security score. '
+            'Practice totals exclude manual and inapplicable items.</p>'
+            f'<div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(145px,1fr))">{cards}</div>')
+    body += f"<ul>{gaps}</ul>" if gaps else "<p>No evidence gaps detected.</p>"
+    return _sec("confidence", "Audit confidence", body, aside=_e(c["level"]))
+
+
 def _overview(result: Dict[str, Any], name: str, auditor: str) -> str:
     d, sc, c = result["device"], result["severity_counts"], result["cleanup"]
     src = {"api": "Live API", "config": "Config backup"}.get(result["source"], result["source"])
@@ -95,7 +114,9 @@ def _overview(result: Dict[str, Any], name: str, auditor: str) -> str:
     grade = (f'<div class="key grade" style="--c:var({g});--g:var({g});--g-bg:var({gbg})">'
              f'<div class="gtop"><div class="letter" aria-label="Grade {result["grade"]}">{_e(result["grade"])}</div>'
              f'<div><div class="lbl">Security score</div><div class="score">{result["score"]}<small> / 100</small></div>'
-             f'<div class="lbl" style="margin-top:4px">{_e(verdict)}</div></div></div>'
+             f'<div class="lbl" style="margin-top:4px">{_e(verdict)}</div>'
+             f'<a href="#confidence">Audit confidence: {_e(result.get("confidence", {}).get("level", "Unknown"))}</a>'
+             '</div></div>'
              f'<div class="bars" aria-label="Score by area">{"".join(bars)}</div></div>')
 
     high_titles = list(OrderedDict((f["check"], f["title"]) for f in result["findings"] if f["severity"] == "high").items())
@@ -235,7 +256,10 @@ def _progress(result: Dict[str, Any]) -> str:
         return ""
     delta = result["score"] - comp["score_before"]
     cls = "delta-up" if delta > 0 else "delta-down" if delta < 0 else "dim"
-    sign = "+" if delta > 0 else ""
+    comparable = comp.get("score_comparable")
+    status = {True: "Yes", False: "No", None: "Unknown"}[comparable]
+    change = f'<span class="{cls}">{delta:+d}</span>' if comparable else ""
+    note = f'<p><b>Baseline score comparable? {status}.</b> {_e(" ".join(comp.get("comparison_notes", [])))}</p>'
 
     def table(items: List[Dict[str, Any]]) -> str:
         if not items:
@@ -244,12 +268,12 @@ def _progress(result: Dict[str, Any]) -> str:
         return _tw("<th>Severity</th><th>Finding</th><th>Detail</th>", rows)
 
     keys = (f'<div class="kpis" style="grid-template-columns:repeat(4,minmax(0,1fr));margin:0 0 14px">'
-            f'<div><div class="n">{comp["score_before"]} &rarr; {result["score"]} <span class="{cls}">{sign}{delta}</span></div>'
+            f'<div><div class="n">{comp["score_before"]} &rarr; {result["score"]} {change}</div>'
             f'<div class="l">Score ({_e(comp["grade_before"])} &rarr; {_e(result["grade"])})</div></div>'
             f'<div style="--c:var(--good)"><div class="n">{len(comp["resolved"])}</div><div class="l">Resolved</div></div>'
             f'<div style="--c:var(--sev-high)"><div class="n">{len(comp["new"])}</div><div class="l">New</div></div>'
             f'<div><div class="n">{comp["persisting"]}</div><div class="l">Still open</div></div></div>')
-    body = (keys + f'<div class="two"><div><h3 style="margin-bottom:8px">Resolved</h3>{table(comp["resolved"])}</div>'
+    body = (note + keys + f'<div class="two"><div><h3 style="margin-bottom:8px">Resolved</h3>{table(comp["resolved"])}</div>'
             f'<div><h3 style="margin-bottom:8px">New</h3>{table(comp["new"])}</div></div>')
     return _sec("progress", f"Progress since {comp['baseline_date'][:10]}", body)
 
@@ -639,7 +663,8 @@ def _nav(result: Dict[str, Any]) -> str:
     per_area: Dict[str, int] = {}
     for f in result["findings"]:
         per_area[f["area"]] = per_area.get(f["area"], 0) + 1
-    items = [("overview", "Overview", "", ""), ("summary", "Executive summary", "", "")]
+    items = [("overview", "Overview", "", ""), ("confidence", "Audit confidence", "", ""),
+             ("summary", "Executive summary", "", "")]
     if result.get("top_actions"):
         items.append(("actions", "Priority actions", "", str(len(result["top_actions"]))))
     if result.get("quick_wins"):
@@ -694,7 +719,8 @@ def html_report(result: Dict[str, Any], snap: Dict[str, Any], client: str = "", 
             "capped at 69 while any high-severity finding remains.</p><p>Shadow and redundancy findings are reported only when "
             "coverage is provable from the configuration; FQDN, geography, ISDB and VIP objects are treated conservatively. "
             "Best-practice items and compliance references are indicative and do not replace a formal certification.</p></footer>")
-    body = "".join([_overview(result, name, auditor), _summary(result, name, redacted), _actions(result), _quick_wins(result),
+    body = "".join([_overview(result, name, auditor), _confidence(result),
+                    _summary(result, name, redacted), _actions(result), _quick_wins(result),
                     _progress(result), _practices(result), _exposure(result), _firmware(result), _findings(result),
                     _changes(result), _compliance(result), _remediation(result), _inventory(result, snap), foot])
     return (f'{html_open(palette)}<head><meta charset="utf-8">'

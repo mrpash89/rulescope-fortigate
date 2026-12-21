@@ -7,7 +7,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from . import defaults, exposure, firmware, hardening, practices
+from . import confidence, defaults, exposure, firmware, hardening, practices
 from .catalog import (AREAS, CHECKS, EFFORT, INTRODUCED_0_4, RATIO_CHECKS, REMOVABLE_CHECKS, SEVERITY_ORDER,
                       compliance_refs, disable_cli, finding, label, q)
 from .model import iso_epoch, upgrade
@@ -598,6 +598,7 @@ def compare(now: Dict[str, Any], before: Dict[str, Any]) -> Dict[str, Any]:
     n = {finding_key(f): f for f in now["findings"] if comparable(f)}
     slim = lambda f: {k: f.get(k) for k in ("check", "severity", "title", "policyid", "object", "detail")}  # noqa: E731
     return {
+        **confidence.compare(before, now),
         "baseline_date": before["collected_at"], "score_before": before["score"], "grade_before": before["grade"],
         "resolved": [slim(f) for k, f in b.items() if k not in n],
         "new": [slim(f) for k, f in n.items() if k not in b],
@@ -665,7 +666,8 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
     st["exposed_risky"] = sum(1 for f in findings if f["check"] == "EXPOSED_RISKY")
     sc = score(findings, st)
     sev_counts = Counter(f["severity"] for f in findings)
-    coverage_complete = all(not _coverage_skipped(p) for p in snap["policies"] if p["status"] == "enable")
+    skipped = [p["policyid"] for p in snap["policies"] if p["status"] == "enable" and _coverage_skipped(p)]
+    coverage_complete = not skipped
     hits = snap.get("hits") or {}
     enabled = [p["policyid"] for p in snap["policies"] if p["status"] == "enable"]
     counted = [pid for pid in enabled if str(pid) in hits]
@@ -690,6 +692,7 @@ def analyze(snap: Dict[str, Any], stale_days: int = 90, baseline: Optional[Dict[
         "change_log": (snap.get("change_log") or [])[:50],
     }
     result["practices"] = practices.evaluate(snap, result, wan)
+    result["confidence"] = confidence.assess(snap, result, skipped)
     if fw["advisories"]["error"] and fw["advisories"]["mode"] != "off":
         result["notes"].append(f"Firmware advisories: {fw['advisories']['error']}.")
     if baseline is not None:

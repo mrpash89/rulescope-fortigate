@@ -137,6 +137,31 @@ Useful options:
 
 `--redact` cannot be combined with `--save-snapshot`: saved snapshots retain the original data needed for later analysis. Use `collect` separately to save a private snapshot. Client and auditor labels are supplied explicitly and are kept as entered.
 
+### Review a change before deployment
+
+Use `rulescope impact` with two local files in **approved, proposed** order. Each file can be a FortiOS backup or a RuleScope snapshot. Findings JSON cannot substitute for a snapshot. No credentials, device access or advisory lookup are needed.
+
+```bash
+rulescope impact approved.json proposed.conf --vdom root \
+  --html impact.html --json impact.json --fail-on-new high
+```
+
+- Review the affected policy IDs, new and changed internet-facing services, source and service scope, change alerts and field changes. Shared address and service groups can affect several policies without changing any policy text.
+- A change from a country restriction to all sources can raise an existing risk from medium to high. The report calls this an escalation. A change between opaque source objects is labeled “changed” when the direction cannot be established.
+- Check coverage losses and unverified rows. For example, an unread policy table cannot prove that a service was removed. An offline backup usually lacks a live snapshot's usage data.
+- Select the same VDOM for both inputs. Different known serials or VDOMs stop the comparison. A proposed backup inherits manual WAN overrides from the approved snapshot. Use `--wan` and `--not-wan` to set them on both inputs.
+
+| Exit | Behavior |
+|---|---|
+| 0 | Review completed and no requested gate fired. Both gates are opt-in. |
+| 1 | Input or file error. |
+| 2 | `--fail-on-new high` found a new or escalated high finding. Also accepts `medium`, `low` or `info` and includes higher severities. Argument errors also use exit 2. |
+| 3 | `--fail-on-coverage-loss` detected evidence lost since approval. The severity gate takes precedence. |
+
+Reports are written before either gate returns. Existing findings with unchanged severity, usage and subscription observations, and findings without comparable evidence do not trip the severity gate. Compare equivalent data sources when enabling the coverage gate.
+
+Impact estimates use the proposed collection date for both audits. Exposure rows describe modeled policy and listener configurations. Routing, order, runtime state and unsupported match criteria can change actual reachability. Review the field changes before deployment and protect the reports like configuration backups.
+
 ## 3. Usage data that survives reboots
 
 FortiGate hit counters reset on every reboot. Use a longer export from the same firewall and VDOM when available. Starting with 0.4.3, only an explicit count of zero can produce a zero-hit finding. A policy omitted from an export has unknown usage, even with full session logging. For zero-hit review, export the complete policy inventory with a count for each policy. A terms aggregation alone usually lists only policies with hits.
@@ -230,6 +255,18 @@ With API access, each change shows who made it (user, GUI/CLI/API and source IP,
 
 ## Reading the results
 
+**Audit confidence** summarizes the evidence available to RuleScope. A high-confidence audit can still have a failing security grade. The indicator leaves the score unchanged.
+
+| Level | What to check |
+|---|---|
+| Limited | A required input is unavailable, no WAN was identified, an unsupported feature limits coverage, or every enabled policy skipped match checks. Check the listed gaps before relying on the grade. |
+| Partial | Some usage, last-use dates, match criteria, automated practice evidence or current firmware advisories are missing. This is common for offline backups. |
+| High | No tracked gaps were detected. Manual and inapplicable practices are excluded from the automated total. |
+
+The CLI, HTML and JSON report how many enabled policies have hit counts, which policies skipped match checks, unavailable tables and settings, and the evidence behind the level. The fleet dashboard links each device to its confidence section.
+
+With `--baseline`, check `comparison.score_comparable` before interpreting the grade change. A value of `false` means the evidence or scope changed. A value of `null` means the baseline lacks coverage metadata. Reanalyze the older snapshot when available. Fleet trends flag changes in evidence since the previous run.
+
 Empty files, unrecognized backups and unclosed config sections stop the audit before scoring or saving a snapshot. A recognized partial backup can still be audited. Check the coverage notes before comparing scores.
 
 - **VDOM scope.** Management checks use interfaces assigned to the selected VDOM. In multi-VDOM mode, interfaces with unknown ownership are excluded and coverage is marked incomplete.
@@ -278,7 +315,7 @@ Configs you audit may come from anyone, so rulescope treats every name, comment 
 
 Found a security problem? Report it privately, not in a public issue: see [SECURITY.md](SECURITY.md).
 
-## Limits (v0.4.3)
+## Limits (v0.5.0)
 
 - IPv4 coverage math; IPv6 addresses in unified policies are compared by name.
 - Firewall policies, local-in policies, VPN and system settings; proxy and DoS policies are not analyzed yet. Security policies (NGFW policy-based mode), IPv6 policies of FortiOS before 6.4 and IPv6 virtual IPs are not analyzed either: when a device has any, the report says so in its notes instead of showing a clean rule base.

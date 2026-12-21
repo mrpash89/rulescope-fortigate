@@ -637,6 +637,8 @@ def from_config(text: str, vdom: str = "root", *, strict: bool = True) -> Dict[s
     # A full backup always has "config system global". Without it this is a partial or VDOM-only backup:
     # device-wide settings are then unknown, not "at their defaults".
     partial = "system global" not in glob.subs
+    if partial and "firewall policy" not in vd.subs:
+        snap["unread"].append("policy")
     snap["global"] = {} if partial else _global(_settings(gset), snap["device"]["version"])
 
     def single(scope: str, path: str) -> Optional[Dict[str, Any]]:
@@ -728,9 +730,12 @@ def from_config(text: str, vdom: str = "root", *, strict: bool = True) -> Dict[s
             snap["api_users"][n] = {"name": n, "accprofile": b.get("accprofile", ""), "trusthosts": th}
 
     vset = vd.sub("system settings")
-    snap["notes"].extend(_coverage_notes(
+    snap["coverage_limits"] = _coverage_notes(
         {path: len(vd.sub(path).entries) for path in OTHER_POLICY_TABLES},
-        vset.get("ngfw-mode", "") or "", vset.get("central-nat", "") or ""))
+        vset.get("ngfw-mode", "") or "", vset.get("central-nat", "") or "")
+    snap["notes"].extend(snap["coverage_limits"])
+    if bad_ids:
+        snap["coverage_limits"].append(f"{bad_ids} policy entries skipped due to invalid IDs.")
 
     snap["references"] = _object_refs(snap, root)
     snap["references_source"] = "config"
@@ -773,6 +778,7 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
         snap["accprofiles"] = _accprofiles(table("global", "system accprofile"))
         missing = sorted(p for p in API_SETTING_PATHS if cfg.get(p) is None and not p.startswith("log fortianalyzer")
                          and not p.startswith("log syslogd"))
+        snap["unavailable_settings"] = missing
         if missing:
             snap["notes"].append("Token could not read: " + ", ".join(missing) +
                                  ". Best-practice items that depend on them are marked 'Not assessed'.")
@@ -907,6 +913,7 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
         snap["references"] = flat
         snap["references_by_table"] = meta_refs
         snap["references_source"] = "q_ref"
+        snap["references_complete"] = complete
         if not complete:
             snap["notes"].append("Some object references are unknown. Cleanup excludes those objects.")
     for k in ("admin", "api_user"):
@@ -922,10 +929,11 @@ def from_api(data: Dict[str, Any], vdom: str = "root") -> Dict[str, Any]:
         snap["unread"].append("vpn_ssl")
     vset = (data.get("vdom_settings") or {}).get("results")
     vset = vset if isinstance(vset, dict) else {}
-    snap["notes"].extend(_coverage_notes(
+    snap["coverage_limits"] = _coverage_notes(
         {"firewall security-policy": len(rows("security_policy")), "firewall proxy-policy": len(rows("proxy_policy")),
          "firewall vip6": len(rows("vip6"))},
-        _scalar(vset.get("ngfw-mode")), _scalar(vset.get("central-nat"))))
+        _scalar(vset.get("ngfw-mode")), _scalar(vset.get("central-nat")))
+    snap["notes"].extend(snap["coverage_limits"])
     if data.get("config_events") is not None:
         snap["change_log"] = data["config_events"]
     snap["notes"].extend(data.get("errors", []))
