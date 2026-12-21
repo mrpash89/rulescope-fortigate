@@ -1,4 +1,4 @@
-- 0.5 (in development) adds audit confidence, baseline coverage comparisons and offline pre-change impact analysis.
+- 0.5 adds audit confidence, baseline coverage comparisons and offline pre-change impact analysis.
 - 0.4: best-practice baseline (37 practices with evidence), 35 new checks (device hardening, logging, profiles, firmware), FortiOS lifecycle, NVD/CISA KEV lookup with cache, quick wins, CIS mapping, effort tags, five palettes in light and dark, hardening-drift alerts.
 - 0.3: report redesign, dark mode, internet-facing interface detection with reasons and overrides.
 - 0.2: fleet mode, change tracking with attribution, alerts, usage import, redaction.
