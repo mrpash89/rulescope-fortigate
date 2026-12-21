@@ -32,7 +32,8 @@ from html.parser import HTMLParser
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from rulescope import checks, diff, fgtconf, impact, impact_report, model, report, source  # noqa: E402
+from rulescope import (checks, diff, exceptions, fgtconf, impact, impact_report, model, report,  # noqa: E402
+                       safety, source)
 
 SEED = os.environ.get("RULESCOPE_FUZZ_SEED", "rulescope")
 ROUNDS = int(os.environ.get("RULESCOPE_FUZZ_ROUNDS", "100"))
@@ -186,7 +187,14 @@ class FuzzTests(unittest.TestCase):
             snap = parse_for_fuzzing(hostile_config(rnd, self.sample))
             self.assertEqual([s for s in strings(snap) if unsafe_chars(s, allow="")], [],
                              "invisible characters survived parsing")
-            res = checks.analyze(snap)
+            # Exercise hostile approval text through the same CSV, CLI and HTML assertions.
+            owner = safety.clean(payload(rnd)).strip() or "operator"
+            decision = {"device": {"hostname": "FuzzLab"}, "vdom": "root", "check": "EXPOSED_RISKY",
+                        "policy_uuid": "11111111-0000-0000-0000-000000000032",
+                        "owner": owner, "reason": owner, "expires": "9999-12-31"}
+            approvals = exceptions.Registry({"version": 1, "exceptions": [decision]})
+            res = checks.analyze(snap, exception_registry=approvals,
+                                 original_device={"hostname": "FuzzLab", "vdom": "root"})
 
             for script in (report.remediation_cli(res), report.remediation_cli(res, safe_only=True, title="quick wins")):
                 self.assertEqual(unsafe_chars(script), [], "invisible characters in the remediation script")

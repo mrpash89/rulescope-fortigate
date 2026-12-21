@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "exceptions": [
+    {
+      "device": {
+        "hostname": "FGT-LAB"
+      },
+      "vdom": "root",
+      "check": "EXPOSED_RISKY",
+      "policy_uuid": "11111111-0000-0000-0000-000000000032",
+      "owner": "Network operations",
+      "reason": "Temporary migration window under CHG-1042",
+      "expires": "2030-02-28"
+    },
+    {
+      "device": {
+        "hostname": "FGT-LAB"
+      },
+      "vdom": "root",
+      "check": "ADMIN_TELNET",
+      "object": {
+        "type": "system interface",
+        "name": "internal"
+      },
+      "owner": "Infrastructure team",
+      "reason": "Legacy lab management access pending removal under CHG-1031",
+      "expires": "2025-01-01"
+    }
+  ]
+}
