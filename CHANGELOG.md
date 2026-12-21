@@ -4,7 +4,9 @@ All notable changes to rulescope. Versions follow `MAJOR.MINOR.PATCH`; the newes
 
 ## Unreleased
 
-### 0.5.0 in development
+## 0.5.0 (2026-12-21)
+
+### Audit confidence and pre-change review
 - Show audit confidence alongside the grade in console, HTML, JSON and fleet reports.
   Explain missing evidence, skipped policy matches and baseline comparability without changing scoring.
 - Compare approved and proposed backups or snapshots offline with `rulescope impact`.
