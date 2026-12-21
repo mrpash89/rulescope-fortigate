@@ -155,6 +155,7 @@ class Registry:
         field = "serial" if device.get("serial") else "hostname"
         scoped = self._index.get((field, device.get(field), device.get("vdom")), {})
         reverse = {k: {v: n for n, v in names.items()} for k, names in (mapping or {}).items()}
+        ids = Counter(p["policyid"] for p in snap["policies"])
         uuids = Counter(_uuid(p.get("uuid")) for p in snap["policies"])
         matched = set()
         opened = dict.fromkeys(SEVERITY_ORDER, 0)
@@ -163,7 +164,8 @@ class Registry:
             f.pop("exception", None)
             if f["policyid"] is not None:
                 uuid = _uuid(f.get("uuid"))
-                key = (f["check"], "policy", uuid if uuid and uuids[uuid] == 1 else None)
+                unique = uuid and uuids[uuid] == 1 and ids[f["policyid"]] == 1
+                key = (f["check"], "policy", uuid if unique else None)
             else:
                 kind = f.get("object_type")
                 name = f.get("object") or ""

@@ -264,7 +264,8 @@ def executive_summary(result: Dict[str, Any], name: str) -> List[str]:
         p += (f" {sc['high']} high-severity issue{'s' if sc['high'] != 1 else ''} need{'s' if sc['high'] == 1 else ''} "
               f"prompt attention, including: {'; '.join(top)}.")
     else:
-        p += " No high-severity issues are open." if result.get("exceptions") else " No high-severity issues were found."
+        p += (" No high-severity issues are open." if result.get("exceptions")
+              else " No high-severity issues were found.")
     if result.get("exceptions"):
         p += " The score includes findings with active exceptions."
     paras.append(p)

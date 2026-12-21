@@ -305,7 +305,8 @@ def dashboard(summary: Dict[str, Any], palette: str = "harbor") -> str:
             approvals = (f'<div><a href="{link}#exceptions">Exceptions: {e(x["active"])} active, '
                          f'{e(x["expired"])} expired</a> / {e(x["open_by_severity"]["high"])} open high</div>')
         trs.append(
-            f'<tr><td><a href="{link}"><b>{e(r["label"])}</b></a><div class="dim">{e(r["name"])}, {e(r.get("hostname"))}</div>{approvals}</td>'
+            f'<tr><td><a href="{link}"><b>{e(r["label"])}</b></a>'
+            f'<div class="dim">{e(r["name"])}, {e(r.get("hostname"))}</div>{approvals}</td>'
             f'<td>{e(r.get("group"))}</td><td class="mono">{e(r["host"])}</td><td>{e(r.get("model"))}</td>'
             f'<td class="mono">{e(r.get("version"))}</td><td data-v="{fw_rank}">{fw_cell}</td>'
             f'<td data-v="{r["score"]}"><span class="pill {grade_cls(r["grade"])}">{e(r["grade"])}</span> <b>{r["score"]}</b> {dtxt}</td>'

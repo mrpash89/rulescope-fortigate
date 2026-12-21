@@ -91,6 +91,23 @@ class AuditExceptions(unittest.TestCase):
         self.snap["policies"][0]["uuid"] = UUID
         self.assertFalse(matched(self.audit(policy())))
 
+    def test_ambiguous_policy_number_cannot_borrow_an_approval(self):
+        other = copy.deepcopy(self.p)
+        other["uuid"] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        self.snap["policies"].append(other)
+        self.assertFalse(matched(self.audit(policy(policy_uuid=other["uuid"]))))
+
+    def test_documented_example_and_html_priority(self):
+        path = SAMPLE.parents[1] / "examples" / "audit-exceptions.json"
+        approvals = exceptions.Registry.load(path)
+        result = checks.analyze(self.snap, exception_registry=approvals)
+        self.assertEqual(result["exceptions"]["active"], 1)
+        self.assertEqual(result["exceptions"]["expired"], 1)
+        page = report.html_report(result, self.snap)
+        self.assertIn("1 active, 1 expired", page)
+        self.assertNotIn("#check-EXPOSED_RISKY", page.split("Fix first</div>", 1)[1].split("</ul>", 1)[0])
+        self.assertIn("EXPOSED_RISKY", page.split('id="exceptions"', 1)[1].split("</section>", 1)[0])
+
     def test_scope_check_and_device_identity(self):
         for entry in (policy(vdom="guest"), policy(device={"hostname": "other"}), policy(check="NO_NAME")):
             self.assertFalse(matched(self.audit(entry)))

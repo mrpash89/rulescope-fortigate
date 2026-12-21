@@ -5,7 +5,7 @@ import datetime as _dt
 from collections import OrderedDict
 from typing import Any, Dict, List
 
-from . import __version__
+from . import __version__, exceptions
 from .catalog import AREAS, CHECKS, CONTROL_NAMES, EFFORT, EFFORT_LABEL, SEV_LABEL, SEVERITY_ORDER
 from .practices import DOMAINS, SOURCES, STATUS_LABEL
 from .report import (_e, _grouped, _target, _ts, _worst, exception_summary, executive_summary,
@@ -120,11 +120,16 @@ def _overview(result: Dict[str, Any], name: str, auditor: str) -> str:
              '</div></div>'
              f'<div class="bars" aria-label="Score by area">{"".join(bars)}</div></div>')
 
-    high_titles = list(OrderedDict((f["check"], f["title"]) for f in result["findings"] if f["severity"] == "high").items())
+    open_high = [f for f in result["findings"] if f["severity"] == "high" and not exceptions.active(f)]
+    high_titles = list(OrderedDict((f["check"], f["title"]) for f in open_high).items())
+    decisions = result.get("exceptions")
+    status = (f'<a class="more" href="#exceptions">Exceptions · {decisions["active"]} active, '
+              f'{decisions["expired"]} expired</a>' if decisions else "")
     hl = "".join(f'<li><a href="#check-{cid}">{_e(t)}</a></li>' for cid, t in high_titles[:3]) or "<li>Nothing urgent.</li>"
     more = f'<li><a href="#findings">and {len(high_titles) - 3} more</a></li>' if len(high_titles) > 3 else ""
     highs = (f'<div class="key" style="--c:var(--sev-high)"><div class="lbl">Fix first</div>'
-             f'<div class="big">{sc["high"]}</div><div class="lbl">high-severity findings</div><ul>{hl}{more}</ul></div>')
+             f'<div class="big">{len(open_high)}</div><div class="lbl">open high-severity findings</div>'
+             f'<ul>{hl}{more}</ul>{status}</div>')
 
     n_exp = internet_services(result)
     risky = sorted({s for x in result.get("exposure", []) for s in x.get("risky", [])})

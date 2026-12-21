@@ -4,6 +4,14 @@ All notable changes to rulescope. Versions follow `MAJOR.MINOR.PATCH`; the newes
 
 ## Unreleased
 
+### Time-limited audit exceptions
+- Add optional `--exceptions FILE` for audit, saved-snapshot analysis and fleet reports.
+- Scope approvals to a device, VDOM, check and stable policy UUID or typed object.
+  Require an owner, reason and expiry. Expired entries reopen at the start of the specified UTC date.
+- Keep the original risk evidence, scores and comparisons visible while excluding active decisions
+  from the audit severity gate, priority actions, cleanup suggestions and generated commands.
+- Export exception status in reports, hide private approval text under redaction and add object types to findings JSON.
+
 ## 0.5.0 (2026-12-21)
 
 ### Audit confidence and pre-change review
