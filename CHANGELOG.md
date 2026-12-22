@@ -4,8 +4,6 @@ All notable changes to rulescope. Versions follow `MAJOR.MINOR.PATCH`; the newes
 
 ## Unreleased
 
-## 0.6.0 (2026-12-21)
-
 ### Time-limited audit exceptions
 - Add optional `--exceptions FILE` for audit, saved-snapshot analysis and fleet reports.
 - Scope approvals to a device, VDOM, check and stable policy UUID or typed object.
