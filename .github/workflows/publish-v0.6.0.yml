@@ -1,0 +1,86 @@
+name: Publish tested RuleScope v0.6.0 packages
+on:
+  push:
+    branches: [release/publish-v0.6.0]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'mrpash89/rulescope-fortigate' && github.ref == 'refs/heads/release/publish-v0.6.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: mrpash89/rulescope-fortigate
+      TARGET: 'bf4f4ae2b3ffb7736ec5a4fe07cbf618a43a24ac'
+      CI_RUN: '50886217677'
+    steps:
+      - name: Verify the main branch and successful CI run
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$TARGET"
+          gh api "repos/$GH_REPO/actions/runs/$CI_RUN" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "main" and .event == "push" and
+            .path == ".github/workflows/ci.yml" and .conclusion == "success"'
+          gh api "repos/$GH_REPO/actions/runs/$CI_RUN/artifacts" | jq -e '
+            [.artifacts[] | select(.name == "distributions" and .expired == false)] | map(.id) == [17475525260]'
+      - name: Verify the tested distributions
+        run: |
+          set -euo pipefail
+          gh run download "$CI_RUN" -n distributions -D dist
+          cd dist
+          sha256sum --check --strict SHA256SUMS
+          python3 - <<'PY'
+          import email, hashlib, pathlib, zipfile
+          wheel = pathlib.Path("rulescope-0.6.0-py3-none-any.whl")
+          source = pathlib.Path("rulescope-0.6.0.tar.gz")
+          manifest = pathlib.Path("SHA256SUMS").read_text().splitlines()
+          assert sorted(manifest) == sorted(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  ./{p}" for p in (wheel, source))
+          with zipfile.ZipFile(wheel) as z:
+              info = email.message_from_bytes(z.read("rulescope-0.6.0.dist-info/METADATA"))
+              assert info["Version"] == "0.6.0" and info["Name"] == "rulescope"
+          PY
+      - name: Publish release and confirm assets
+        run: |
+          set -euo pipefail
+          cat > release.md <<'END_OF_NOTES'
+          RuleScope v0.6.0 lets you record temporary risk approvals without losing the original findings. When an approval expires, the next audit automatically counts the finding as open again.
+
+          ## What changed
+
+          - Use `--exceptions FILE` with `audit`, `analyze` or `fleet`. Each decision requires an owner, reason and expiration date, plus an exact device, VDOM, check ID and policy UUID or typed object.
+          - See active and expired exceptions in console, HTML, JSON and findings CSV reports. The fleet dashboard shows counts per device. With `--redact`, owner and reason are hidden.
+          - Active exceptions are excluded from the audit severity gate, priority actions, quick wins, cleanup suggestions and generated remediation scripts. The original evidence, severity totals, security score and baseline comparisons stay visible.
+
+          ## Try it
+
+          From the repository root, run the [example](https://github.com/mrpash89/rulescope-fortigate/blob/v0.6.0/examples/audit-exceptions.json) against the synthetic firewall.
+
+          ```bash
+          rulescope audit --config tests/sample.conf --exceptions examples/audit-exceptions.json --html review.html --json review.json
+          ```
+
+          ## Upgrade and CI behavior
+
+          Exceptions are optional. Without a file, all findings remain open. The pre-change `impact` gates continue to evaluate changes independently of audit approvals.
+
+          Use the device serial when available. Backups without a serial match by hostname. An exception expires at 00:00 UTC on the specified date, even when reanalyzing a historical snapshot. Rerun the audit to refresh an existing report. Keep the approval file private and restrict who can change it in CI.
+
+          ## Install
+
+          RuleScope remains read-only, supports Python 3.9 or later and has no runtime dependencies. Download the wheel, source archive and checksum file below into the same directory.
+
+          ```bash
+          sha256sum --check SHA256SUMS
+          python -m pip install --upgrade ./rulescope-0.6.0-py3-none-any.whl
+          rulescope --version
+          ```
+
+          [Exception guide](https://github.com/mrpash89/rulescope-fortigate/blob/v0.6.0/README.md#time-limited-audit-exceptions) · [Full changelog](https://github.com/mrpash89/rulescope-fortigate/compare/v0.5.0...v0.6.0) · [Build and package tests](https://github.com/mrpash89/rulescope-fortigate/actions/runs/50886217677)
+          END_OF_NOTES
+          gh release create v0.6.0 --target "$TARGET" --latest --title "RuleScope v0.6.0 — Time-limited audit exceptions" --notes-file release.md \
+            dist/rulescope-0.6.0-py3-none-any.whl dist/rulescope-0.6.0.tar.gz dist/SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/v0.6.0" --jq .sha)" = "$TARGET"
+          gh release download v0.6.0 --dir published
+          for file in dist/*; do cmp "$file" "published/$(basename "$file")"; done
